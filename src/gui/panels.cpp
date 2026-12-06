@@ -1,4 +1,5 @@
 #include "gui/panels.hpp"
+#include "gui/lamp_scene_window.hpp"
 
 #include <algorithm>
 #include <cfloat>
@@ -2440,16 +2441,98 @@ void RenderSunControls(GuiState& state) {
                   static_cast<float>(alt_c.max_value), alt_c.fmt, alt_c.scale);
   ImGui::EndGroup();
   if (ImGui::IsItemHovered()) {
-    SetWrappedTooltip("Sun elevation angle above the horizon");
+    SetWrappedTooltip(state.sun.lamp_on ? "Elevation of the lamp as seen from the eye (negative = below eye level)" :
+                                          "Sun elevation angle above the horizon");
   }
+  // Divergent light: with the lamp on, the sun's size means nothing — the lamp
+  // shines in every direction and its own size is the Radius below.
+  ImGui::BeginDisabled(state.sun.lamp_on);
   ImGui::BeginGroup();
   // AC2 migration path: same rationale as sun.altitude above.
   const FieldEditorConstraint dia_c = ConstraintFor("sun.diameter", state);
   SliderWithInput(PanelLabel("sun.diameter").c_str(), &state.sun.diameter, static_cast<float>(dia_c.min_value),
                   static_cast<float>(dia_c.max_value), dia_c.fmt, dia_c.scale);
   ImGui::EndGroup();
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    SetWrappedTooltip(state.sun.lamp_on ? "Not used while the lamp is on (see Radius below)." :
+                                          "Angular diameter of the sun disk. 0 = point source.");
+  }
+  // ---- Divergent light: a nearby lamp instead of the sun.
+  // The widgets only write state.sun.lamp_*; the re-run comes from the same state.sun diff as above.
+  ImGui::Checkbox("Lamp (divergent light)##sun_lamp_on", &state.sun.lamp_on);
   if (ImGui::IsItemHovered()) {
-    SetWrappedTooltip("Angular diameter of the sun disk. 0 = point source.");
+    SetWrappedTooltip(
+        "A lamp at finite distance instead of the sun (streetlight halos).\n"
+        "Altitude becomes the lamp's elevation as seen from the eye.\n"
+        "Single scattering. Runs on the GPU too (Use GPU, single-layer scenes).\n"
+        "Not possible for a lamp straight overhead.");
+  }
+  if (state.sun.lamp_on) {
+    ImGui::BeginGroup();
+    SliderWithInput("Distance##sun_lamp_distance", &state.sun.lamp_distance, 1.0f, 2000.0f, "%.3g",
+                    SliderScale::kLog);
+    ImGui::EndGroup();
+    if (ImGui::IsItemHovered()) {
+      SetWrappedTooltip("Straight-line distance from the eye to the lamp, in metres.");
+    }
+    ImGui::BeginGroup();
+    SliderWithInput("Radius##sun_lamp_radius", &state.sun.lamp_radius, 0.0f, 2.0f, "%.2f");
+    ImGui::EndGroup();
+    if (ImGui::IsItemHovered()) {
+      SetWrappedTooltip("Radius of the lamp, in metres. 0 = point lamp: exact, but a noisy dark band runs "
+                        "through the lamp. A real lamp size (0.1 - 0.3 m) removes it.");
+    }
+    ImGui::BeginGroup();
+    SliderWithInput("Range##sun_lamp_range", &state.sun.lamp_range, 1.0f, 5000.0f, "%.3g", SliderScale::kLog);
+    ImGui::EndGroup();
+    if (ImGui::IsItemHovered()) {
+      SetWrappedTooltip("Ice crystals fill the air out to this distance from the eye, in metres.");
+    }
+    // Everything else about the lamp scene (beam cone, crystal layer top / bottom, extinction, eye
+    // height) lives in the 3D scene window, with a sketch that can be dragged.
+    if (ImGui::Button("Lamp scene (3D)...##sun_lamp_scene")) {
+      LampSceneWindowOpen() = true;
+    }
+    if (ImGui::IsItemHovered()) {
+      SetWrappedTooltip("A 3D sketch of the lamp, its beam and the air that holds crystals. Drag things in it, "
+                        "or type: beam angle and direction, top and bottom of the crystal layer (the bottom may "
+                        "go below the ground), extinction, eye height.");
+    }
+    {
+      const SunConfig& sc = state.sun;
+      char beam[48];
+      char bottom[32];
+      char top[32];
+      if (sc.lamp_beam_on && sc.lamp_beam_aim) {
+        std::snprintf(beam, sizeof(beam), "beam +/-%.0f deg, at observer",
+                      static_cast<double>(sc.lamp_beam_half_angle));
+      } else if (sc.lamp_beam_on) {
+        std::snprintf(beam, sizeof(beam), "beam +/-%.0f deg, tilt %.0f", static_cast<double>(sc.lamp_beam_half_angle),
+                      static_cast<double>(sc.lamp_beam_tilt));
+      } else {
+        std::snprintf(beam, sizeof(beam), "all directions");
+      }
+      if (sc.lamp_bottom_on) {
+        std::snprintf(bottom, sizeof(bottom), "%.3g m", static_cast<double>(sc.lamp_bottom));
+      } else {
+        std::snprintf(bottom, sizeof(bottom), "no limit");
+      }
+      if (sc.lamp_top_on) {
+        std::snprintf(top, sizeof(top), "%.3g m", static_cast<double>(sc.lamp_top));
+      } else {
+        std::snprintf(top, sizeof(top), "no limit");
+      }
+      ImGui::TextDisabled("%s; crystals %s .. %s", beam, bottom, top);
+    }
+    // Keep typed values inside what the method can do (the sliders clamp, the input boxes do not).
+    state.sun.lamp_distance = std::max(state.sun.lamp_distance, 0.01f);
+    state.sun.lamp_radius = std::max(state.sun.lamp_radius, 0.0f);
+    state.sun.lamp_range = std::max(state.sun.lamp_range, 0.01f);
+    state.sun.lamp_eye_height = std::max(state.sun.lamp_eye_height, 0.0f);
+    if (std::fabs(state.sun.altitude) > 80.0f) {
+      ImGui::TextWrapped("Lamp near the vertical: noisy, and impossible straight overhead.");
+    }
   }
   PushLabelColumnItemWidth();
   // Combo carries kSpectrumCount presets + "Custom..." tail (item count = kSpectrumComboItemCount).

@@ -316,10 +316,45 @@ struct SunConfig {
   //            must be non-empty). Enforced at every write site (edit modal OK, file_io load).
   int spectrum_index = 2;  // Index into kSpectrumNames: 0=D50,1=D55,2=D65,3=D75,4=A,5=E, 6=Custom...
   std::vector<WlWeight> custom_spectrum;
+  // Divergent light: a lamp at finite distance instead of the
+  // sun. `altitude` is then the lamp's elevation as seen from the eye and `diameter` is not used.
+  // Lengths in metres. BuildScene hands these to LUMICE_SceneSetLamp (scene.light_source.lamp).
+  bool lamp_on = false;
+  float lamp_distance = 20.0f;   // eye -> lamp, straight line
+  float lamp_radius = 0.15f;     // lamp radius; 0 = point lamp (dark band through the lamp comes back)
+  float lamp_range = 100.0f;     // crystals only within this distance of the eye
+  float lamp_eye_height = 1.6f;  // eye above the ground (the level the layer heights are measured from)
+  // Crystal layer: heights above the ground, metres. Negative = below the observer's ground level
+  // (a valley, a slope, an observer on a roof). Switched off = no limit on that side.
+  bool lamp_bottom_on = true;
+  float lamp_bottom = 0.0f;
+  bool lamp_top_on = false;
+  float lamp_top = 30.0f;
+  float lamp_extinction = 0.0f;  // per kilometre of path (lamp -> crystal -> eye)
+  // Beam: off = the lamp shines everywhere. On = only into a cone of this half-angle (degrees) whose
+  // axis is tilted lamp_beam_tilt from straight down, towards lamp_beam_azimuth (0 = towards the
+  // observer, +90 = to the observer's right).
+  bool lamp_beam_on = false;
+  float lamp_beam_half_angle = 70.0f;
+  float lamp_beam_tilt = 0.0f;
+  float lamp_beam_azimuth = 0.0f;
+  // Aim at the observer: the axis runs from the lamp straight to the eye, so it follows the lamp's
+  // altitude and only the half-angle is left to set (lamp_beam_tilt / lamp_beam_azimuth are kept but
+  // not used).
+  bool lamp_beam_aim = false;
+
+  // The axis that is actually used. Lamp -> eye is (-cos(alt), 0, -sin(alt)): tilt 90 - alt, azimuth 0.
+  float BeamTiltUsed() const { return lamp_beam_aim ? 90.0f - altitude : lamp_beam_tilt; }
+  float BeamAzimuthUsed() const { return lamp_beam_aim ? 0.0f : lamp_beam_azimuth; }
 
   friend bool operator==(const SunConfig& a, const SunConfig& b) {
     return a.altitude == b.altitude && a.diameter == b.diameter && a.spectrum_index == b.spectrum_index &&
-           a.custom_spectrum == b.custom_spectrum;
+           a.custom_spectrum == b.custom_spectrum && a.lamp_on == b.lamp_on && a.lamp_distance == b.lamp_distance &&
+           a.lamp_radius == b.lamp_radius && a.lamp_range == b.lamp_range && a.lamp_eye_height == b.lamp_eye_height &&
+           a.lamp_bottom_on == b.lamp_bottom_on && a.lamp_bottom == b.lamp_bottom && a.lamp_top_on == b.lamp_top_on &&
+           a.lamp_top == b.lamp_top && a.lamp_extinction == b.lamp_extinction && a.lamp_beam_on == b.lamp_beam_on &&
+           a.lamp_beam_half_angle == b.lamp_beam_half_angle && a.lamp_beam_tilt == b.lamp_beam_tilt &&
+           a.lamp_beam_azimuth == b.lamp_beam_azimuth && a.lamp_beam_aim == b.lamp_beam_aim;
   }
   friend bool operator!=(const SunConfig& a, const SunConfig& b) { return !(a == b); }
 };

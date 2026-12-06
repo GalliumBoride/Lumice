@@ -29,6 +29,7 @@
 #include "gui/gl_init.h"
 #include "gui/gui_logger.hpp"
 #include "gui/gui_state_reconcile.hpp"
+#include "gui/lamp_scene_window.hpp"
 #include "gui/log_sink.hpp"
 #include "gui/theme.hpp"
 #include "gui/ui_scale.hpp"
@@ -494,6 +495,7 @@ int main(int argc, char** argv) {
     gui::RenderColorWindow(gui::g_state, gui::g_server);
     gui::RenderConfigSummaryWindow(gui::g_state);
     gui::RenderAnalyzeInspectorWindow(gui::g_state);
+    gui::RenderLampSceneWindow(gui::g_state);
     gui::RenderStatusBar(layout_width, layout_height);
     gui::RenderEditModals(gui::g_state, window);
     gui::RenderSpectrumModal(gui::g_state);

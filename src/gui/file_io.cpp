@@ -2426,6 +2426,21 @@ ScenePtr BuildScene(const GuiState& state, SceneIntent intent, FilterOverflowInf
     GUI_LOG_WARNING("[FileIO] BuildScene: LUMICE_SceneSetLightSource failed");
     return nullptr;
   }
+  // Divergent light: distance 0 removes scene.light_source.lamp, i.e. parallel light.
+  // The panel's layer heights are above the ground; the core's z_min / z_max are relative to the eye.
+  // A side that is switched off has no limit (NaN). Extinction: per km here, per metre in the core.
+  {
+    const float no_limit = std::numeric_limits<float>::quiet_NaN();
+    const float z_min = state.sun.lamp_bottom_on ? state.sun.lamp_bottom - state.sun.lamp_eye_height : no_limit;
+    const float z_max = state.sun.lamp_top_on ? state.sun.lamp_top - state.sun.lamp_eye_height : no_limit;
+    if (LUMICE_SceneSetLamp(scene.get(), state.sun.lamp_on ? state.sun.lamp_distance : 0.0f, state.sun.lamp_radius,
+                            state.sun.lamp_range, z_min, z_max, state.sun.lamp_extinction * 1e-3f, 4) != LUMICE_OK ||
+        LUMICE_SceneSetLampBeam(scene.get(), state.sun.lamp_beam_on ? state.sun.lamp_beam_half_angle : 180.0f,
+                                state.sun.BeamTiltUsed(), state.sun.BeamAzimuthUsed()) != LUMICE_OK) {
+      GUI_LOG_WARNING("[FileIO] BuildScene: LUMICE_SceneSetLamp failed");
+      return nullptr;
+    }
+  }
   if (use_custom_spectrum) {
     // Discrete custom spectrum overrides the string, matching the core config's own rule.
     // SetCustomSpectrum is only called in this branch: calling it with
@@ -2874,6 +2889,35 @@ bool DeserializeFromJson(const std::string& json_str, GuiState& state) {
       auto& jl = js["light_source"];
       state.sun.altitude = jl.value("altitude", SunConfig{}.altitude);
       state.sun.diameter = jl.value("diameter", SunConfig{}.diameter);
+      // Divergent light: scene.light_source.lamp, the key's presence is the switch.
+      // The panel has no control for `points`; a document's value is dropped. Heights: the document's
+      // z_min / z_max are relative to the eye, the panel's are above the ground, eye height as it stands.
+      if (jl.contains("lamp") && jl["lamp"].is_object()) {
+        const auto& jlamp = jl["lamp"];
+        state.sun.lamp_on = true;
+        state.sun.lamp_distance = jlamp.value("distance", SunConfig{}.lamp_distance);
+        state.sun.lamp_radius = jlamp.value("radius", 0.0f);
+        state.sun.lamp_range = jlamp.value("range", SunConfig{}.lamp_range);
+        state.sun.lamp_eye_height = SunConfig{}.lamp_eye_height;
+        state.sun.lamp_bottom_on = jlamp.contains("z_min") && jlamp["z_min"].is_number();
+        state.sun.lamp_bottom = state.sun.lamp_bottom_on ? jlamp.value("z_min", 0.0f) + state.sun.lamp_eye_height : 0.0f;
+        state.sun.lamp_top_on = jlamp.contains("z_max") && jlamp["z_max"].is_number();
+        state.sun.lamp_top = state.sun.lamp_top_on ? jlamp.value("z_max", 0.0f) + state.sun.lamp_eye_height :
+                                                     SunConfig{}.lamp_top;
+        state.sun.lamp_extinction = std::max(0.0f, jlamp.value("extinction", 0.0f)) * 1e3f;
+        state.sun.lamp_beam_on = false;
+        state.sun.lamp_beam_aim = false;  // a scene file states its axis as numbers
+        if (jlamp.contains("beam") && jlamp["beam"].is_object()) {
+          const auto& jbeam = jlamp["beam"];
+          state.sun.lamp_beam_half_angle = jbeam.value("half_angle", SunConfig{}.lamp_beam_half_angle);
+          state.sun.lamp_beam_on = state.sun.lamp_beam_half_angle > 0.0f && state.sun.lamp_beam_half_angle < 180.0f;
+          state.sun.lamp_beam_tilt = jbeam.value("tilt", 0.0f);
+          state.sun.lamp_beam_azimuth = jbeam.value("azimuth", 0.0f);
+        }
+        if (jl.value("diameter", 0.0f) > 5.0f) {
+          state.sun.diameter = SunConfig{}.diameter;  // a CLI config's "diameter": 360 is not a sun size
+        }
+      }
       // Exact comparison, no epsilon: an absent key and a written `0` both parse to exactly 0.0f,
       // and any other literal the user typed is a value they meant. There is no rounding here to
       // absorb — the number is not computed, it is read.
@@ -3429,6 +3473,26 @@ std::string SerializeGuiStateJson(const GuiState& state) {
   json sun;
   sun["altitude"] = state.sun.altitude;
   sun["diameter"] = state.sun.diameter;
+  {
+    // Divergent light. Written always, so the lamp's numbers survive being switched off.
+    json lamp;
+    lamp["on"] = state.sun.lamp_on;
+    lamp["distance"] = state.sun.lamp_distance;
+    lamp["radius"] = state.sun.lamp_radius;
+    lamp["range"] = state.sun.lamp_range;
+    lamp["eye_height"] = state.sun.lamp_eye_height;
+    lamp["bottom_on"] = state.sun.lamp_bottom_on;
+    lamp["bottom"] = state.sun.lamp_bottom;
+    lamp["top_on"] = state.sun.lamp_top_on;
+    lamp["top"] = state.sun.lamp_top;
+    lamp["extinction_per_km"] = state.sun.lamp_extinction;
+    lamp["beam_on"] = state.sun.lamp_beam_on;
+    lamp["beam_half_angle"] = state.sun.lamp_beam_half_angle;
+    lamp["beam_tilt"] = state.sun.lamp_beam_tilt;
+    lamp["beam_azimuth"] = state.sun.lamp_beam_azimuth;
+    lamp["beam_aim"] = state.sun.lamp_beam_aim;
+    sun["lamp"] = lamp;
+  }
   if (state.sun.spectrum_index == kCustomSpectrumIndex && !state.sun.custom_spectrum.empty()) {
     // "custom" sentinel (lowercase, distinct from preset names) + parallel array field.
     sun["spectrum"] = "custom";
@@ -3673,6 +3737,24 @@ bool DeserializeGuiStateJson(const std::string& json_str, GuiState& state) {
     auto& js = root["sun"];
     state.sun.altitude = js.value("altitude", SunConfig{}.altitude);
     state.sun.diameter = js.value("diameter", SunConfig{}.diameter);
+    if (js.contains("lamp") && js["lamp"].is_object()) {  // divergent light
+      const auto& jlamp = js["lamp"];
+      state.sun.lamp_on = jlamp.value("on", false);
+      state.sun.lamp_distance = jlamp.value("distance", SunConfig{}.lamp_distance);
+      state.sun.lamp_radius = jlamp.value("radius", SunConfig{}.lamp_radius);
+      state.sun.lamp_range = jlamp.value("range", SunConfig{}.lamp_range);
+      state.sun.lamp_eye_height = jlamp.value("eye_height", SunConfig{}.lamp_eye_height);
+      state.sun.lamp_bottom_on = jlamp.value("bottom_on", SunConfig{}.lamp_bottom_on);
+      state.sun.lamp_bottom = jlamp.value("bottom", SunConfig{}.lamp_bottom);
+      state.sun.lamp_top_on = jlamp.value("top_on", SunConfig{}.lamp_top_on);
+      state.sun.lamp_top = jlamp.value("top", SunConfig{}.lamp_top);
+      state.sun.lamp_extinction = jlamp.value("extinction_per_km", SunConfig{}.lamp_extinction);
+      state.sun.lamp_beam_on = jlamp.value("beam_on", SunConfig{}.lamp_beam_on);
+      state.sun.lamp_beam_half_angle = jlamp.value("beam_half_angle", SunConfig{}.lamp_beam_half_angle);
+      state.sun.lamp_beam_tilt = jlamp.value("beam_tilt", SunConfig{}.lamp_beam_tilt);
+      state.sun.lamp_beam_azimuth = jlamp.value("beam_azimuth", SunConfig{}.lamp_beam_azimuth);
+      state.sun.lamp_beam_aim = jlamp.value("beam_aim", SunConfig{}.lamp_beam_aim);
+    }
     const auto spec_str = js.value("spectrum", std::string(kSpectrumNames[SunConfig{}.spectrum_index]));
     if (spec_str == "custom" && js.contains("custom_spectrum") && js["custom_spectrum"].is_array()) {
       state.sun.custom_spectrum = ParseWlWeightArray(js["custom_spectrum"]);

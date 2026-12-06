@@ -93,6 +93,7 @@ add_library(lumice_gui_obj OBJECT
     ${PROJ_SRC_DIR}/gui/edit_modals.cpp
     ${PROJ_SRC_DIR}/gui/field_editor_registry.cpp
     ${PROJ_SRC_DIR}/gui/panels.cpp
+    ${PROJ_SRC_DIR}/gui/lamp_scene_window.cpp
     ${PROJ_SRC_DIR}/gui/file_io.cpp
     ${PROJ_SRC_DIR}/gui/preview_renderer.cpp
     ${PROJ_SRC_DIR}/gui/screenshot_export_options.cpp
