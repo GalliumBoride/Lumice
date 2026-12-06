@@ -93,6 +93,7 @@
 #include "core/shared/projection_shared.h"  // RectangularForward / FisheyeEqualAreaForward
 #include "core/shared/traversal_shared.h"
 #include "core/trace_ops.hpp"
+#include "core/divergent_core.hpp"  // lamp (divergent light) placement, shared with the legacy CPU path
 #include "core/simulator.hpp"  // PartitionCrystalRayNum (multi-CI per-layer partition)
 #include "util/logger.hpp"
 
@@ -713,6 +714,70 @@ __device__ inline void CaptureComponentExit(unsigned long long* d_exit_comp_mask
   }
 }
 
+// --- Divergent light (core/divergent.hpp, core/divergent_core.hpp) ---------
+// With a lamp instead of the sun, an exit ray of the parallel-light trace is not a point of the
+// picture by itself: the placement solver turns (incident direction, exit direction) into 0, 1 or
+// 2 light points per lamp point, each with its own weight factor, and those go to the image.
+// The solver's real type on the device: float by default; build with -DLUMICE_DIV_DEVICE_DOUBLE=1
+// to run it in double (slower on consumer GPUs, used to check the float version).
+#ifndef LUMICE_DIV_DEVICE_DOUBLE
+#define LUMICE_DIV_DEVICE_DOUBLE 0
+#endif
+#if LUMICE_DIV_DEVICE_DOUBLE
+using DivReal = double;
+#else
+using DivReal = float;
+#endif
+using DivDeviceParams = divergent::BasicParams<DivReal>;
+constexpr uint32_t kDivStreamNonce = 0x6C616D70u;  // own PCG seed domain for the lamp-point draws
+
+// Returns the total weight handed to the image.  exit_idx: which exit of this root ray (0 = the
+// entry-face reflection, hit index otherwise) — keeps the lamp-point draws of different exits apart.
+__device__ inline float EmitDivergentToDeviceXyz(const DivDeviceParams& div, const float s0_world[3],
+                                                 uint32_t rng_seed, uint32_t rng_idx, uint32_t exit_idx,
+                                                 float* __restrict__ d_xyz_buf, float* landed_acc,
+                                                 const float exit_world[3], float cmf_x, float cmf_y, float cmf_z,
+                                                 float w_emit, const RendererPlaneDesc* __restrict__ d_renderers,
+                                                 uint32_t num_renderers, float* d_class_lane_buf,
+                                                 const ColorGateParams& color_params, unsigned long long this_mask,
+                                                 float* __restrict__ d_anchor_buf,
+                                                 const lm_proj::ProjParams& anchor_proj, float& tally_w_acc,
+                                                 float& tally_w2_acc) {
+  divergent::Event<DivReal> ev;
+  const int K = divergent::Prepare<DivReal>(div, s0_world, exit_world, &ev);
+  if (K <= 0) {
+    return 0.0f;  // undeviated (lands on the lamp itself) or beyond the fold: nothing in the picture
+  }
+  lm_pcg::PcgStream rng;
+  rng.seed = rng_seed ^ kDivStreamNonce;
+  rng.global_idx = rng_idx;
+  rng.slot = exit_idx * static_cast<uint32_t>(3 * divergent::kMaxLampPoints);
+  float total = 0.0f;
+  for (int k = 0; k < K; ++k) {
+    DivReal u1 = 0;
+    DivReal u2 = 0;
+    DivReal u3 = 0;
+    if (div.lamp_r > 0) {
+      u1 = static_cast<DivReal>(lm_pcg::pcg_uniform(rng));
+      u2 = static_cast<DivReal>(lm_pcg::pcg_uniform(rng));
+      u3 = static_cast<DivReal>(lm_pcg::pcg_uniform(rng));
+    }
+    float od[2][3];
+    float of[2];
+    const int n = divergent::PlacePoint<DivReal>(div, ev, K, u1, u2, u3, od, of);
+    for (int q = 0; q < n; ++q) {
+      const float wq = w_emit * of[q];
+      if (wq > 0.0f && wq < 3.0e38f) {
+        EmitToDeviceXyz(d_xyz_buf, landed_acc, od[q], cmf_x, cmf_y, cmf_z, wq, d_renderers, num_renderers,
+                        d_class_lane_buf, color_params, this_mask, d_anchor_buf, anchor_proj, tally_w_acc,
+                        tally_w2_acc);
+        total += wq;
+      }
+    }
+  }
+  return total;
+}
+
 // --- trace_single_ms_kernel -----------------------------------------------
 //
 // One thread per root ray. Per-bounce refraction splitting (mirrors legacy
@@ -893,7 +958,10 @@ __global__ void trace_single_ms_kernel(const float* __restrict__ d_dirs,        
                                        // both by ci; nullptr on a proportional dispatch. See the
                                        // epilogue at the end of this kernel.
                                        float* __restrict__ d_tally_w,
-                                       float* __restrict__ d_tally_w2) {
+                                       float* __restrict__ d_tally_w2,
+                                       // Divergent light (lamp): div.on == false on every ordinary
+                                       // dispatch. Final-layer (ms_mode==0) emits only.
+                                       const DivDeviceParams div) {
   const uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
   if (tid >= n_roots) {
     return;
@@ -1002,6 +1070,14 @@ __global__ void trace_single_ms_kernel(const float* __restrict__ d_dirs,        
 
   // Per-ray crystal->world rotation (row-major). frame invariant 6.
   const float* rot = d_rot_c2w + static_cast<size_t>(tid) * 9u;
+  // Divergent light: the incident direction in the world frame, taken before the entry refraction
+  // changes `dir`.
+  float s0_world[3] = {0.0f, 0.0f, 0.0f};
+  if (div.on) {
+    for (int i = 0; i < 3; ++i) {
+      s0_world[i] = rot[i * 3 + 0] * dir[0] + rot[i * 3 + 1] * dir[1] + rot[i * 3 + 2] * dir[2];
+    }
+  }
 
   // ── Entry-face air→glass first interaction ───────────────────────────────
   // Mirrors legacy `TraceRayBasicInfo` order (simulator.cpp:383):
@@ -1168,10 +1244,17 @@ __global__ void trace_single_ms_kernel(const float* __restrict__ d_dirs,        
                                               d_color_bit_map, path_rec, rec_len, d_poly_fn,
                                               gate_slot_e, poly_off, exit_world, crystal_config_id);
             }
-            EmitToDeviceXyz(d_xyz_buf, landed_acc, exit_world,
-                            cmf_x, cmf_y, cmf_z, w_refl_e,
-                            d_renderers, num_renderers, d_class_lane_buf, color_params, this_mask, d_anchor_buf,
-                            anchor_proj, tally_w_acc, tally_w2_acc);
+            if (div.on) {
+              EmitDivergentToDeviceXyz(div, s0_world, gate_final_mixed_seed, gate_ray_base_final + tid, 0u,
+                                       d_xyz_buf, landed_acc, exit_world, cmf_x, cmf_y, cmf_z, w_refl_e,
+                                       d_renderers, num_renderers, d_class_lane_buf, color_params, this_mask,
+                                       d_anchor_buf, anchor_proj, tally_w_acc, tally_w2_acc);
+            } else {
+              EmitToDeviceXyz(d_xyz_buf, landed_acc, exit_world,
+                              cmf_x, cmf_y, cmf_z, w_refl_e,
+                              d_renderers, num_renderers, d_class_lane_buf, color_params, this_mask, d_anchor_buf,
+                              anchor_proj, tally_w_acc, tally_w2_acc);
+            }
             // task-358.3 (renamed from capture_component): final-layer capture
             // (mirror of the ms_mode==1 branch).
             if (capture_ray_mask != 0u) {
@@ -1382,10 +1465,17 @@ __global__ void trace_single_ms_kernel(const float* __restrict__ d_dirs,        
                                                 d_color_bit_map, path_rec, rec_len, d_poly_fn,
                                                 gate_slot_r, poly_off, exit_world, crystal_config_id);
               }
-              EmitToDeviceXyz(d_xyz_buf, landed_acc, exit_world,
-                              cmf_x, cmf_y, cmf_z, w_refr,
-                              d_renderers, num_renderers, d_class_lane_buf, color_params, this_mask, d_anchor_buf,
-                              anchor_proj, tally_w_acc, tally_w2_acc);
+              if (div.on) {
+                EmitDivergentToDeviceXyz(div, s0_world, gate_final_mixed_seed, gate_ray_base_final + tid, hit,
+                                         d_xyz_buf, landed_acc, exit_world, cmf_x, cmf_y, cmf_z, w_refr,
+                                         d_renderers, num_renderers, d_class_lane_buf, color_params, this_mask,
+                                         d_anchor_buf, anchor_proj, tally_w_acc, tally_w2_acc);
+              } else {
+                EmitToDeviceXyz(d_xyz_buf, landed_acc, exit_world,
+                                cmf_x, cmf_y, cmf_z, w_refr,
+                                d_renderers, num_renderers, d_class_lane_buf, color_params, this_mask, d_anchor_buf,
+                                anchor_proj, tally_w_acc, tally_w2_acc);
+              }
               // task-358.3 (renamed from capture_component): final-layer capture
               // on the per-bounce refracted exit (gated by capture_ray_mask).
               if (capture_ray_mask != 0u) {
@@ -2328,6 +2418,17 @@ struct CudaTraceBackend::Impl {
   size_t n_roots_ = 0;
 
   const SceneConfig* scene_ = nullptr;
+  // Divergent light (lamp) of this session, from SessionSpec::div. Off on every ordinary session.
+  divergent::BasicParams<double> div_{};
+  // The light source the root rays are generated from: with the lamp on, light directions are
+  // uniform on the sphere whatever "diameter" says (the placement supplies the rest).
+  SunParam GenSun() const {
+    SunParam sun = scene_->light_source_.param_;
+    if (div_.on) {
+      sun.diameter_ = 360.0f;
+    }
+    return sun;
+  }
   const RenderConfig* render_ = nullptr;
   // The q snapshot this session deals by (SessionSpec::ray_alloc); nullptr on a
   // proportional or analysis session. Same non-owning lifetime as scene_.
@@ -4155,6 +4256,7 @@ void CudaTraceBackend::BeginSession(const SessionSpec& spec) {
 
   try {
     impl_->scene_ = spec.scene;
+    impl_->div_ = spec.div;
     impl_->render_ = spec.renders.empty() ? nullptr : spec.renders[0];
     impl_->ray_alloc_ = spec.ray_alloc;
     impl_->wl_ = spec.wl;
@@ -4829,7 +4931,7 @@ LayerHandlePtr CudaTraceBackend::TraceLayer(const RootRaySource& roots) {
       // monotone so each (layer,ci,batch) consumes a disjoint PCG range.
       lm_pcg::GenRootKernelParams gp =
           BuildGenGpParams(ms_setting.crystal_.axis_, geom_tri_cnt, cin,
-                           impl_->scene_->light_source_.param_, impl_->wl_pool_size_);
+                           impl_->GenSun(), impl_->wl_pool_size_);
       gp.gen_seed     = impl_->gen_seed_;
       gp.alloc_correction = alloc.corrections[ci];
       // K-shape: tell the kernel how many pool shapes to draw from. The
@@ -4892,7 +4994,7 @@ LayerHandlePtr CudaTraceBackend::TraceLayer(const RootRaySource& roots) {
         // path; the RNG draw order is unchanged.)
         WlParam unit_weight_wl = impl_->wl_;
         unit_weight_wl.weight_ = 1.0f;
-        InitRayFirstMs(impl_->rng_, impl_->scene_->light_source_.param_, unit_weight_wl, ci_n, *ci_crystal_fb,
+        InitRayFirstMs(impl_->rng_, impl_->GenSun(), unit_weight_wl, ci_n, *ci_crystal_fb,
                        impl_->ms_layer_idx_, axis_dist, workspace, all_data);
         for (size_t i = 0; i < ci_n; ++i) {
           const auto& r = all_data[i];
@@ -5137,7 +5239,9 @@ LayerHandlePtr CudaTraceBackend::TraceLayer(const RootRaySource& roots) {
         // Online ray-allocation tally: this ci's (Σw, Σw²) slots, or nullptr on a
         // proportional layer (the kernel then skips the two atomics).
         alloc.adaptive ? impl_->d_alloc_tally_ + (2 * ci) * kAllocTallySlots : nullptr,
-        alloc.adaptive ? impl_->d_alloc_tally_ + (2 * ci + 1) * kAllocTallySlots : nullptr);
+        alloc.adaptive ? impl_->d_alloc_tally_ + (2 * ci + 1) * kAllocTallySlots : nullptr,
+        // Divergent light: the lamp's placement runs inside the final-layer emit.
+        ms_mode == 0u ? divergent::Cast<DivReal, double>(impl_->div_) : DivDeviceParams{});
     ck_reset(cudaGetLastError(), "kernel launch");
     // S2: ev_end_kernel_ recorded inside the loop captures real kernel time.
     // The original outside-loop placement (right next to ev_end_h2d_) collapsed
@@ -5612,6 +5716,7 @@ void CudaTraceBackend::EndSession() {
 // D2H) instead of the per-exit DrainExits PCIe round-trip that flattened CUDA
 // throughput to 0.10–0.12× legacy CPU.
 bool CudaTraceBackend::SupportsDeviceXyzAccum() const { return true; }
+bool CudaTraceBackend::SupportsDivergent() const { return true; }
 
 // task-358.3 (test-only, renamed from SetCaptureComponent / ReadbackComponent
 // Capture after Fork-C retirement). Mirrors MetalTraceBackend::SetCaptureRay

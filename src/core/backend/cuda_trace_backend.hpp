@@ -111,6 +111,8 @@ class CudaTraceBackend : public TraceBackend {
   // and the trace kernel projects every emitted ray into each of them inside
   // the one dispatch (doc/backends/seam-design.md §4.2 as-built; same shape as Metal).
   bool SupportsDeviceXyzAccum() const override;
+  // Divergent light (lamp): the placement runs in the final-layer emit of the trace kernel.
+  bool SupportsDivergent() const override;
   // One call per drain covers every renderer: `xyz[i]` (caller-sized to
   // renderer i's resolution) receives its plane, `landed_weight[i]` its
   // in-bounds landed weight; both are sliced by the dims the persistent device
