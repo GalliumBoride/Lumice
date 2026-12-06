@@ -2226,7 +2226,10 @@ inline std::string FormatCrystalIdentity(const GuiState& state, int pool_id) {
 // which is the same lesson the two shrinks above record.
 // Size then held at 176 when SimConfig gained `ray_allocation_adaptive` (v4.37): the bool sits in
 // the padding that followed `infinite`, so the snapshot did not move. Read off the compiler.
-static_assert(sizeof(GuiState::ConfigSnapshot) == 176,
+// Size then grew 176 -> 240 when SunConfig gained the lamp (divergent light) fields: five bools and
+// ten floats, 64 bytes with their padding. From()/ApplyTo() copy `sun` wholesale, so the addition
+// is covered without a field-level audit. Read off the compiler (clang, aarch64-apple target).
+static_assert(sizeof(GuiState::ConfigSnapshot) == 240,
               "GuiState::ConfigSnapshot size changed; audit From()/ApplyTo() implementations below");
 #endif
 
