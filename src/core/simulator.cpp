@@ -1413,11 +1413,15 @@ void Simulator::Run() {
   // scrum-312 third-clock drain cadence cap + fresh window per Run().
   xyz_drain_batches_ = env::XyzDrainBatches(logger_, kDefaultXyzDrainBatches);
   geom_clock_ = env::GeomClock(logger_, kSmallBatchRayNum);
+  // Divergent light: the scene's lamp (scene.light_source.lamp). Resolved per batch below, where
+  // the config is in hand.
+  div_ = divergent::Params{};
   xyz_win_ = XyzDrainWindow{};
   bool warned_no_renders = false;
   bool warned_multi_renderer = false;
   bool warned_compat = false;
   bool warned_chain_id_backend = false;
+  bool warned_divergent = false;
 
   CrystalCache crystal_cache;
   SimWorkspace workspace;
@@ -1512,8 +1516,51 @@ void Simulator::Run() {
           }
         };
 
-        bool use_backend =
-            CanUseBackend(backend.get(), batch, logger_, warned_no_renders, warned_multi_renderer, warned_compat);
+        // Divergent light: the legacy CPU path does it for every scene; a trace backend only when it
+        // says so (SupportsDivergent: the CUDA backend) and the scene is single scattering. Otherwise the
+        // batch stays on the legacy path (the "fell back" bookkeeping right below then reports CPU, as it
+        // does for any refused batch).
+        {
+          const SunParam& sun = config.light_source_.param_;
+          const divergent::Params div_now = sun.lamp_.on_ ? divergent::FromConfig(sun) : divergent::Params{};
+          if (!divergent::Same(div_now, div_)) {
+            div_ = div_now;
+            warned_divergent = false;
+            if (div_.on) {
+              ILOG_INFO(logger_,
+                        "Divergent light: ON (lamp_d {}, lamp_h {}, lamp_r {}, lamp_k {}, rmax {}, "
+                        "z [{}, {}], ext {}). Single scattering, light directions uniform on the sphere.",
+                        div_.lamp_d, div_.lamp_h, div_.lamp_r, div_.lamp_k, div_.rmax, div_.zlo, div_.zhi, div_.ext);
+            }
+          }
+        }
+        const bool div_on_backend = div_.on && backend != nullptr && backend->SupportsDivergent() &&
+                                    config.ms_.size() == 1;
+        bool use_backend = (!div_.on || div_on_backend) && CanUseBackend(backend.get(), batch, logger_, warned_no_renders,
+                                                                         warned_multi_renderer, warned_compat);
+        if (div_.on && !warned_divergent) {
+          warned_divergent = true;
+          if (div_on_backend) {
+            ILOG_INFO(logger_, "Divergent light: placement runs on the trace backend (GPU)");
+          } else if (backend) {
+            ILOG_WARN(logger_, "Divergent light: the trace backend is bypassed, this Run() uses the legacy CPU path");
+          }
+          if (std::fabs(config.light_source_.param_.altitude_) > static_cast<float>(divergent::kMaxLampAltitudeDeg)) {
+            ILOG_WARN(logger_, "Divergent light: a lamp straight overhead cannot be done by this method; it is "
+                               "computed {} degrees off the vertical instead", 90.0 - divergent::kMaxLampAltitudeDeg);
+          }
+          if (config.ms_.size() > 1 || (!config.ms_.empty() && config.ms_[0].prob_ > 0.0f)) {
+            ILOG_WARN(logger_, "Divergent light is single scattering only: layers after the first are dropped and "
+                               "the first is dimmed by (1 - prob)");
+          }
+          if (div_.zlo > div_.zhi) {
+            ILOG_WARN(logger_, "Divergent light: z_min > z_max, the crystal layer is empty");
+          }
+          if (div_.lamp_r >= div_.lamp_d) {
+            ILOG_WARN(logger_, "Divergent light: lamp radius >= lamp distance, the lamp ball reaches the vertical "
+                               "through the eye and the weights are heavy-tailed again (still unbiased)");
+          }
+        }
         // Third write point of the "fell back" signal (the other two: right after
         // CreateBackend above, and the BackendUnavailableError catch below). A live
         // backend that CanUseBackend's gates refuse — no renders_, more renderers than
@@ -1908,7 +1955,13 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
 
         // 1. Initialize data
         if (first_ms) {
-          InitRayFirstMs(rng_, config.light_source_.param_, wl_param, curr_ray_num,  // input
+          // Divergent light: the lamp shines in every direction, so the light directions are uniform on
+          // the sphere (a "sun" 360 degrees across) whatever diameter the scene states.
+          SunParam first_light = config.light_source_.param_;
+          if (div_.on) {
+            first_light.diameter_ = 360.0f;
+          }
+          InitRayFirstMs(rng_, first_light, wl_param, curr_ray_num,  // input
                          curr_crystal, curr_crystal_id, s.crystal_.axis_,            // input
                          buffer_data, all_data,                                      // output
                          corrections[ci]);                                           // input
@@ -1952,6 +2005,41 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
           all_data.EmplaceBack(buffer_data[1]);
           for (size_t j = 0; j < buffer_data[1].size_; j++) {
             const auto& r = buffer_data[1][j];
+            if (div_.on && r.IsOutgoing()) {
+              // Divergent light: this exit ray becomes 0..2 light points per lamp point, each rotated
+              // about the vertical so that lamp -> crystal -> eye closes exactly (core/divergent.hpp).
+              // Only the first scattering layer has the lamp as its light source.
+              // (all_data drops what does not fit: a root that was dropped cannot be read back.)
+              if (first_ms && r.root_ray_idx_ < all_data.size_) {
+                const RaySeg& root = all_data[r.root_ray_idx_];
+                float s0[3] = { root.d_[0], root.d_[1], root.d_[2] };  // crystal frame
+                r.crystal_rot_.Apply(s0);                              // -> world, like r.d_
+                float div_d[divergent::kMaxOut][3];
+                float div_f[divergent::kMaxOut];
+                const int div_n =
+                    divergent::Place(div_, s0, r.d_, [this]() { return static_cast<double>(rng_.GetUniform()); }, div_d, div_f);
+                for (int q = 0; q < div_n; q++) {
+                  outgoing_d.push_back(div_d[q][0]);
+                  outgoing_d.push_back(div_d[q][1]);
+                  outgoing_d.push_back(div_d[q][2]);
+                  const float wq = r.w_ * div_f[q];
+                  outgoing_w.push_back(wq);
+                  if (tally_entry != nullptr) {
+                    const double w = static_cast<double>(wq) * tally_inv_c;
+                    tally_entry->sum_w += w;
+                    tally_entry->sum_w2 += w * w;
+                  }
+                  outgoing_component.push_back(buffer_data[1].ComponentAt(j));
+                }
+                if (chain_ctx != nullptr && div_n > 0) {
+                  const auto chain_id = InternRayChainId(*chain_ctx, buffer_data[1], j);  // once per exit ray
+                  for (int q = 0; q < div_n; q++) {
+                    outgoing_chain_id.push_back(chain_id);
+                  }
+                }
+              }
+              continue;
+            }
             if (r.IsOutgoing()) {
               outgoing_d.push_back(r.d_[0]);
               outgoing_d.push_back(r.d_[1]);
@@ -2202,6 +2290,9 @@ void Simulator::SimulateOneWavelengthWithBackend(TraceBackend& backend, const Sc
   // `effective_seed_` for a plain Run() (== `seed_` when that is set, so the determinism
   // contract is unchanged), a derived one for a continued Run() (see Run()'s entry).
   SessionSpec spec{ &scene, {}, wl_param, session_seed_, std::move(raypath_color), ray_num, ray_alloc };
+  if (div_.on && backend.SupportsDivergent()) {
+    spec.div = div_;  // the caller (Run) only routes a lamp batch here when the backend supports it
+  }
   spec.renders.reserve(renders.size());
   for (const auto& r : renders) {
     spec.renders.push_back(&r);

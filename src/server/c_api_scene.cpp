@@ -5,6 +5,7 @@
 // Registered at the scene layer in cmake/lumice_layers.cmake, so it may include nothing above it.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -311,6 +312,51 @@ LUMICE_ErrorCode LUMICE_SceneSetLightSource(LUMICE_Scene* scene, float sun_altit
   if (!ls.contains("spectrum") || !ls["spectrum"].is_array()) {
     ls["spectrum"] = spectrum ? spectrum : "D65";
   }
+  return LUMICE_OK;
+}
+
+
+LUMICE_ErrorCode LUMICE_SceneSetLamp(LUMICE_Scene* scene, float distance, float radius, float range, float z_min,
+                                     float z_max, float extinction, int points) {
+  if (!scene) {
+    return LUMICE_ERR_NULL_ARG;
+  }
+  auto& ls = scene->root["scene"]["light_source"];
+  if (!(distance > 0.0f)) {
+    ls.erase("lamp");  // off: the key's presence is the switch
+    return LUMICE_OK;
+  }
+  nlohmann::json jl;
+  jl["distance"] = distance;
+  jl["radius"] = radius > 0.0f ? radius : 0.0f;
+  jl["range"] = range > 0.0f ? range : 0.0f;
+  if (std::isfinite(z_min)) {
+    jl["z_min"] = z_min;
+  }
+  if (std::isfinite(z_max)) {
+    jl["z_max"] = z_max;
+  }
+  jl["extinction"] = extinction > 0.0f ? extinction : 0.0f;
+  jl["points"] = points > 0 ? points : 4;
+  ls["lamp"] = std::move(jl);
+  return LUMICE_OK;
+}
+
+LUMICE_ErrorCode LUMICE_SceneSetLampBeam(LUMICE_Scene* scene, float half_angle, float tilt, float azimuth) {
+  if (!scene) {
+    return LUMICE_ERR_NULL_ARG;
+  }
+  auto& ls = scene->root["scene"]["light_source"];
+  if (!ls.contains("lamp") || !ls["lamp"].is_object()) {
+    return LUMICE_OK;  // no lamp: nothing to aim
+  }
+  if (!(half_angle > 0.0f) || !(half_angle < 180.0f)) {
+    ls["lamp"].erase("beam");  // all directions
+    return LUMICE_OK;
+  }
+  ls["lamp"]["beam"] = { { "half_angle", half_angle },
+                         { "tilt", std::isfinite(tilt) ? tilt : 0.0f },
+                         { "azimuth", std::isfinite(azimuth) ? azimuth : 0.0f } };
   return LUMICE_OK;
 }
 

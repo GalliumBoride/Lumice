@@ -246,6 +246,8 @@ set(LUMICE_LAYER_sim_FILES
   core/backend/wl_pool.hpp
   core/device_filter_desc.cpp
   core/device_filter_desc.hpp
+  core/divergent.hpp
+  core/divergent_core.hpp
   core/ev_anchor.hpp
   core/filter_spec.cpp
   core/filter_spec.hpp

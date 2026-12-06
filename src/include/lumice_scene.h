@@ -800,6 +800,19 @@ LUMICE_API LUMICE_ErrorCode LUMICE_SceneSetLightSource(LUMICE_Scene* scene, floa
                                                        float sun_diameter, const char* spectrum);
 LUMICE_API LUMICE_ErrorCode LUMICE_SceneSetCustomSpectrum(LUMICE_Scene* scene, const LUMICE_SpectrumEntry* entries,
                                                           int count);
+// Divergent light: a lamp at finite distance instead
+// of the sun, seen from the eye at the light source's altitude / azimuth. Writes
+// scene.light_source.lamp; distance <= 0 removes the key (parallel light again). Lengths share one
+// unit. radius: lamp radius, 0 = point lamp. range: crystals only within this distance of the eye,
+// 0 = no limit. z_min / z_max: crystals only in this height range relative to the eye, NaN = no
+// limit. extinction: per unit length. points: lamp points per exit ray near the fold (default 4).
+LUMICE_API LUMICE_ErrorCode LUMICE_SceneSetLamp(LUMICE_Scene* scene, float distance, float radius, float range,
+                                                float z_min, float z_max, float extinction, int points);
+// The lamp's beam (call after LUMICE_SceneSetLamp, which rewrites the whole lamp block): the lamp
+// shines only into a cone of half-angle `half_angle` degrees whose axis is tilted `tilt` degrees from
+// straight down, towards `azimuth` (0 = towards the observer, +90 = to the observer's right).
+// half_angle >= 180 (or <= 0) removes the key: the lamp shines in all directions. No-op without a lamp.
+LUMICE_API LUMICE_ErrorCode LUMICE_SceneSetLampBeam(LUMICE_Scene* scene, float half_angle, float tilt, float azimuth);
 // scene.ray_allocation ("proportional" | "adaptive", doc/configuration.md) is deliberately NOT a
 // parameter of LUMICE_SceneSetSimParams (positional; adding one would break every caller). It has
 // its own setter below, LUMICE_SceneSetRayAllocation (v4.38); a handle that never calls it omits

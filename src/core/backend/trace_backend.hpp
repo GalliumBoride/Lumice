@@ -13,6 +13,7 @@
 #include "config/render_config.hpp"
 #include "core/crystal.hpp"
 #include "core/def.hpp"
+#include "core/divergent_core.hpp"
 #include "core/exit_seam.hpp"
 #include "core/shared/ray_allocation_shared.hpp"
 
@@ -246,6 +247,9 @@ struct SessionSpec {
   // zero-cost path). Non-owning like `scene`: the Simulator holds the snapshot
   // for the batch that Loaded it, which outlives the session.
   const RayAllocationSnapshot* ray_alloc = nullptr;
+  // Divergent light: the lamp of this session; div.on == false = ordinary parallel
+  // light. Only handed to a backend whose SupportsDivergent() is true.
+  divergent::BasicParams<double> div{};
 };
 
 // -----------------------------------------------------------------------------
@@ -491,6 +495,12 @@ class TraceBackend {
   // Default: false / no-op. CpuTraceBackend stays on the exit-record path.
   // MetalTraceBackend overrides to true; CudaTraceBackend will follow in S2.
   virtual bool SupportsDeviceXyzAccum() const { return false; }
+
+  // Divergent light: true when the backend applies SessionSpec::div — the lamp's
+  // placement solver (core/divergent_core.hpp) — to every final-layer exit before it reaches the
+  // image, and draws the light directions uniformly on the sphere while it is on. Single-layer
+  // scenes only. Default false: the simulator then keeps lamp batches on the legacy CPU path.
+  virtual bool SupportsDivergent() const { return false; }
 
   // Copies each renderer's device-accumulated W_i*H_i*3 XYZ plane into
   // `xyz[i].data` and its running landed-weight scalar into

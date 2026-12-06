@@ -652,6 +652,26 @@ nlohmann::json ConfigToJson(const ConfigScratch& c) {
   scene["light_source"]["altitude"] = c.sun_altitude;
   scene["light_source"]["azimuth"] = c.sun_azimuth;
   scene["light_source"]["diameter"] = c.sun_diameter;
+  if (c.lamp_on) {  // divergent light, same shape as core light_config.cpp
+    json jl;
+    jl["distance"] = c.lamp_distance;
+    jl["radius"] = c.lamp_radius;
+    jl["range"] = c.lamp_range;
+    if (c.lamp_has_z_min) {
+      jl["z_min"] = c.lamp_z_min;
+    }
+    if (c.lamp_has_z_max) {
+      jl["z_max"] = c.lamp_z_max;
+    }
+    jl["extinction"] = c.lamp_extinction;
+    jl["points"] = c.lamp_points;
+    if (c.lamp_has_beam) {
+      jl["beam"] = { { "half_angle", c.lamp_beam_half_angle },
+                     { "tilt", c.lamp_beam_tilt },
+                     { "azimuth", c.lamp_beam_azimuth } };
+    }
+    scene["light_source"]["lamp"] = jl;
+  }
   if (c.spectrum_count > 0) {
     // Discrete custom spectrum. Shape matches core light_config.cpp::SpectrumToJson.
     json spectrum = json::array();

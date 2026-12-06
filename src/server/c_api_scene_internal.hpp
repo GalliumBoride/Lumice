@@ -99,6 +99,21 @@ struct ConfigScratch {
   // list is used instead. spectrum_count == 0 means "use the spectrum string".
   LUMICE_SpectrumEntry spectrum_entries[LUMICE_MAX_CONFIG_SPECTRUM_ENTRIES];
   int spectrum_count;
+  // Divergent light (scene.light_source.lamp, core LampParam). lamp_on == 0: the key is absent.
+  int lamp_on;
+  float lamp_distance;
+  float lamp_radius;
+  float lamp_range;
+  int lamp_has_z_min;
+  float lamp_z_min;
+  int lamp_has_z_max;
+  float lamp_z_max;
+  float lamp_extinction;
+  int lamp_points;
+  int lamp_has_beam;  // lamp.beam present (half-angle < 180)
+  float lamp_beam_half_angle;
+  float lamp_beam_tilt;
+  float lamp_beam_azimuth;
 
   // Scene: simulation
   int infinite;             // 1=infinite rays, 0=finite

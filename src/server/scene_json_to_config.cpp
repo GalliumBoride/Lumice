@@ -680,6 +680,37 @@ static LUMICE_ErrorCode JsonToSceneParams(const nlohmann::json& scene, ConfigScr
     if (ls.contains("diameter")) {
       out->sun_diameter = ls.at("diameter").get<float>();
     }
+    // Divergent light: mirrors core light_config.cpp (the key's presence is the switch).
+    if (ls.contains("lamp") && ls.at("lamp").is_object()) {
+      const auto& jl = ls.at("lamp");
+      out->lamp_distance = jl.value("distance", 0.0f);
+      if (!(out->lamp_distance > 0.0f)) {
+        return LUMICE_ERR_INVALID_VALUE;
+      }
+      out->lamp_on = 1;
+      out->lamp_radius = jl.value("radius", 0.0f);
+      out->lamp_range = jl.value("range", 0.0f);
+      if (jl.contains("z_min") && jl.at("z_min").is_number()) {
+        out->lamp_has_z_min = 1;
+        out->lamp_z_min = jl.at("z_min").get<float>();
+      }
+      if (jl.contains("z_max") && jl.at("z_max").is_number()) {
+        out->lamp_has_z_max = 1;
+        out->lamp_z_max = jl.at("z_max").get<float>();
+      }
+      out->lamp_extinction = jl.value("extinction", 0.0f);
+      out->lamp_points = jl.value("points", 4);
+      if (jl.contains("beam") && jl.at("beam").is_object()) {
+        const auto& jb = jl.at("beam");
+        out->lamp_beam_half_angle = jb.value("half_angle", 180.0f);
+        if (!(out->lamp_beam_half_angle > 0.0f)) {
+          return LUMICE_ERR_INVALID_VALUE;
+        }
+        out->lamp_has_beam = out->lamp_beam_half_angle < 180.0f ? 1 : 0;
+        out->lamp_beam_tilt = jb.value("tilt", 0.0f);
+        out->lamp_beam_azimuth = jb.value("azimuth", 0.0f);
+      }
+    }
     {
       const auto& sp = ls.at("spectrum");
       if (sp.is_string()) {

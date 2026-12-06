@@ -16,6 +16,7 @@
 #include "core/backend/trace_backend.hpp"
 #include "core/chain_id_table.hpp"
 #include "core/crystal.hpp"
+#include "core/divergent.hpp"
 #include "core/geo3d.hpp"
 #include "core/math.hpp"
 #include "core/shared/ray_allocation_shared.hpp"
@@ -420,6 +421,9 @@ class Simulator {
   // rather than unsafe -- see env_knobs.hpp GeomClock() for the before/after
   // measurement and why raising this alone stops having an effect.
   size_t geom_clock_ = kSmallBatchRayNum;
+  // Divergent light (lamp at finite distance), direct estimator: see core/divergent.hpp.
+  // Resolved per batch in Run() from the scene's lamp (scene.light_source.lamp); off by default.
+  divergent::Params div_;
   // Deterministic half of the reported crystal-geometry count for the config
   // currently in hand — a pure function of that config (see
   // trace_ops.hpp::DeterministicCrystalCount), so it is derived ONCE per

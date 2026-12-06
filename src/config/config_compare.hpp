@@ -134,8 +134,22 @@ inline bool operator==(const RenderConfig& a, const RenderConfig& b) {
 
 // ---- Light config ----
 
+inline bool operator==(const LampParam& a, const LampParam& b) {
+  if (a.on_ != b.on_) {
+    return false;
+  }
+  if (!a.on_) {
+    return true;  // the other fields mean nothing while the lamp is off
+  }
+  return a.distance_ == b.distance_ && a.radius_ == b.radius_ && a.range_ == b.range_ &&
+         a.has_z_min_ == b.has_z_min_ && (!a.has_z_min_ || a.z_min_ == b.z_min_) && a.has_z_max_ == b.has_z_max_ &&
+         (!a.has_z_max_ || a.z_max_ == b.z_max_) && a.extinction_ == b.extinction_ && a.points_ == b.points_ &&
+         a.beam_half_angle_ == b.beam_half_angle_ && a.beam_tilt_ == b.beam_tilt_ &&
+         a.beam_azimuth_ == b.beam_azimuth_;
+}
+
 inline bool operator==(const SunParam& a, const SunParam& b) {
-  return a.altitude_ == b.altitude_ && a.azimuth_ == b.azimuth_ && a.diameter_ == b.diameter_;
+  return a.altitude_ == b.altitude_ && a.azimuth_ == b.azimuth_ && a.diameter_ == b.diameter_ && a.lamp_ == b.lamp_;
 }
 
 inline bool operator==(const WlParam& a, const WlParam& b) {
