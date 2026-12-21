@@ -1,0 +1,71 @@
+name: Lamp and path GUI on 5.2
+on:
+  push:
+    branches: [test/lamp-52-cross-gui]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lamp-52-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - uses: actions/setup-python@v6
+        if: runner.os != 'Linux'
+        with:
+          python-version: '3.12'
+      - name: Install X11 and Mesa
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgtk-3-dev xvfb xauth libgl1-mesa-dri libglx-mesa0 python3-tk python3-jinja2 ninja-build
+      - name: Install build tools
+        if: runner.os != 'Linux'
+        run: python -m pip install jinja2 ninja
+      - name: Configure
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TEST=ON -DBUILD_GUI=ON -DBUILD_SHARED_LIBS=OFF
+          -DLUMICE_IPO=OFF -DLUMICE_ISA_LEVEL=baseline
+      - name: Compile GUI, analysis client and tests
+        run: >-
+          cmake --build build --parallel 3 --target
+          LumiceGUI gui_test gui_unit_test composition_correctness_test FluxQuery
+      - name: Native GUI logic and composition
+        run: ctest --test-dir build --no-tests=error --output-on-failure -R "^Lumice(GuiUnit|CompositionCorrectness)Test$"
+      - name: Parallel beam and boundary regression
+        run: python3 examples/path_flux/verify_lines.py --output build/lines
+        if: runner.os != 'Windows'
+      - name: Parallel beam and boundary regression on Windows
+        run: python examples/path_flux/verify_lines.py --output build/lines
+        if: runner.os == 'Windows'
+      - name: Linux GUI in Xvfb
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -eo pipefail
+          xvfb-run -a python3 examples/path_flux/verify_gui.py
+          for group in modal_layout defaults_panel_layout analyze_workspace_v2 lamp; do
+            xvfb-run -a -s "-screen 0 1920x1200x24" build/Release/static/bin/gui_test \
+              --fixed-dt --filter "$group" --no-user-config | tee "build/$group.log"
+            grep -E '\([1-9][0-9]*/[1-9][0-9]* tests passed\)' "build/$group.log"
+          done
+      - name: Tk control and drawing smoke test
+        if: runner.os != 'Linux'
+        run: python examples/path_flux/verify_gui.py

@@ -170,6 +170,7 @@ void DrawPathControls(bool quick_toggles) {
     ImGui::SameLine();
   }
   const auto& display = g_inspector.Display();
+  const auto grazing = views::GrazingCommands(PathFrame(), g_path_active);
   const components::Command layers[]{
     { "mc", "MC Image", nullptr, true, nullptr, components::Command::Role::kToggle, g_canvas_layers.show_mc,
       "Show or hide the Monte Carlo image." },
@@ -178,7 +179,7 @@ void DrawPathControls(bool quick_toggles) {
     { "arcs", "Arc Curves", nullptr, g_path_active, reason, components::Command::Role::kToggle, g_arc_curves,
       "Show or hide raypath arc curves." },
     { "blur", "Blur Band", nullptr, g_path_active, reason, components::Command::Role::kToggle, display.blur,
-      "Show the one-sigma sky blur band." },
+      "Local one-sigma linearization around the ideal arc. For broad tilt use Path Flux 90%." },
     { "dispersion", "Dispersion", nullptr, g_path_active, reason, components::Command::Role::kToggle, display.chromatic,
       "Show red/blue position and TIR separation." },
     { "tir_markers", "TIR Markers", nullptr, g_path_active, reason, components::Command::Role::kToggle,
@@ -190,8 +191,16 @@ void DrawPathControls(bool quick_toggles) {
       display.corridor_walls, "Dotted geometric references only; never intercept a pick." },
     { "optical_bounds", "Optical Bounds", nullptr, g_path_active, reason, components::Command::Role::kToggle,
       display.optical_bounds, "Show optical bounds and closed radial critical rings." },
+    grazing[0],
+    grazing[1],
+    grazing[2],
+    { "flux_contour", "Path Flux 90%", nullptr, g_path_active, reason, components::Command::Role::kToggle,
+      display.flux_contour,
+      "Estimate a region containing 90% of whole-sky path power for the captured axis law. "
+      "Check uses separate samples. Point Sun, analysis index. Density is a separate smoothed BandSum map." },
   };
-  if (const auto changed = components::DrawOverlayMenu("canvas_layers", { layers, 9 }, "Layers###canvas_layers")) {
+  if (const auto changed =
+          components::DrawOverlayMenu("canvas_layers", { layers, std::size(layers) }, "Layers###canvas_layers")) {
     switch (*changed) {
       case 0:
         g_canvas_layers.show_mc = !g_canvas_layers.show_mc;
@@ -206,6 +215,23 @@ void DrawPathControls(bool quick_toggles) {
         InspectorEdit edit;
         edit.kind = InspectorEdit::Kind::kLayer;
         edit.index = static_cast<int>(presenter::CurveLayer::kTir);
+        edit.enabled = !layers[*changed].selected;
+        g_inspector.Apply(edit);
+        break;
+      }
+      case 12: {
+        InspectorEdit edit;
+        edit.kind = InspectorEdit::Kind::kFluxContour;
+        edit.enabled = !display.flux_contour;
+        g_inspector.Apply(edit);
+        break;
+      }
+      case 9:
+      case 10:
+      case 11: {
+        InspectorEdit edit;
+        edit.kind = InspectorEdit::Kind::kGrazing;
+        edit.index = *changed - 9;
         edit.enabled = !layers[*changed].selected;
         g_inspector.Apply(edit);
         break;

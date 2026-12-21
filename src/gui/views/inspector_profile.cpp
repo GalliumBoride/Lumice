@@ -335,19 +335,25 @@ void DrawInspectorProfile(const InspectorFrame& frame, comp::PressCapture& press
            InspectorEdit::Kind::kCollapsedDensity, edits);
     comp::ItemTooltip("Switch between whole-fiber average and measure-weighted arc density.");
   }
+  const auto grazing = GrazingCommands(frame, true);
   const comp::Command overlays[]{
     { "tir_markers", "TIR Markers", nullptr, true, nullptr, comp::Command::Role::kToggle, frame.display.tir_markers,
       "Legacy onset markers; independent of critical-angle arcs." },
     { "tir_arcs", "TIR Arcs", nullptr, true, nullptr, comp::Command::Role::kToggle,
       frame.model.LayerVisible(presenter::CurveLayer::kTir), "Dashed critical-angle contours on the sky." },
     { "corridor_walls", "Corridor Walls", nullptr, true, nullptr, comp::Command::Role::kToggle,
-      frame.display.corridor_walls, "Dotted geometry only; no picks, list entries or profiles." }
+      frame.display.corridor_walls, "Dotted geometry only; no picks, list entries or profiles." },
+    grazing[0],
+    grazing[1],
+    grazing[2],
   };
-  if (const auto choice = comp::DrawOverlayMenu("profile_overlays", { overlays, 3 }, "Overlays###profile_overlays")) {
+  if (const auto choice =
+          comp::DrawOverlayMenu("profile_overlays", { overlays, std::size(overlays) }, "Overlays###profile_overlays")) {
     auto edit = ModeEdit(*choice == 0 ? InspectorEdit::Kind::kTirMarkers :
                          *choice == 1 ? InspectorEdit::Kind::kLayer :
-                                        InspectorEdit::Kind::kCorridorWalls,
-                         static_cast<int>(presenter::CurveLayer::kTir));
+                         *choice == 2 ? InspectorEdit::Kind::kCorridorWalls :
+                                        InspectorEdit::Kind::kGrazing,
+                         *choice >= 3 ? *choice - 3 : static_cast<int>(presenter::CurveLayer::kTir));
     edit.enabled = !overlays[*choice].selected;
     edits.push_back(edit);
   }

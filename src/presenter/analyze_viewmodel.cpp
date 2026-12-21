@@ -274,6 +274,63 @@ AnalyzeResult TakeResult(LUMICE_AnalyzeResult*& result) {
   return AnalyzeResult(std::exchange(result, nullptr), Release<LUMICE_AnalyzeResult, LUMICE_AnalyzeResultDestroy>{});
 }
 
+FluxOverlay QueryFlux(const InspectorInput& input, const std::vector<MemberTrace>& members,
+                      const LUMICE_AnalyzeControl* control) {
+  FluxOverlay out;
+  LUMICE_AnalyzeDensity* raw_density = nullptr;
+  out.error = LUMICE_AnalyzeDensityCreate(&input.law, &raw_density);
+  Density density(raw_density);
+  if (out.error != LUMICE_OK) {
+    return out;
+  }
+  std::vector<Path> paths;
+  std::vector<LUMICE_AnalyzeFluxMember> group;
+  for (const auto& member : members) {
+    LUMICE_AnalyzePath* path = nullptr;
+    out.error = LUMICE_AnalyzePathCreate(&input.shape, member.faces.data(), static_cast<int>(member.faces.size()),
+                                         input.refractive_index, &path);
+    if (out.error != LUMICE_OK) {
+      return out;
+    }
+    paths.emplace_back(path);
+    group.push_back({ path, member.multiplicity });
+  }
+  LUMICE_AnalyzeResult* raw = nullptr;
+  out.error = LUMICE_AnalyzePathFluxControlled(group.data(), static_cast<int>(group.size()), density.get(),
+                                               input.sun.data(), 131072, 17, control, &raw);
+  if (out.error != LUMICE_OK) {
+    return out;
+  }
+  out.source = TakeResult(raw);
+  out.error = LUMICE_AnalyzeGetFluxContour(out.source.get(), &out.view);
+  if (out.error != LUMICE_OK) {
+    return out;
+  }
+  switch (out.view.status) {
+    case LUMICE_FLUX_RESOLVED: {
+      auto label = Text();
+      label << "Path Flux 90% (check " << std::fixed << std::setprecision(1) << 100 * out.view.checked_fraction << "%)";
+      out.label = label.str();
+      break;
+    }
+    case LUMICE_FLUX_PINNED:
+      out.label = "Path Flux (pinned axis)";
+      break;
+    case LUMICE_FLUX_POINT:
+      out.label = "Path Flux (point image)";
+      break;
+    case LUMICE_FLUX_NO_POWER:
+      out.label = "Path Flux (no power resolved)";
+      break;
+    case LUMICE_FLUX_UNSTABLE:
+      out.label = "Path Flux (insufficient precision)";
+      break;
+    default:
+      break;
+  }
+  return out;
+}
+
 LUMICE_ErrorCode SkyBrightnessMap::Query(const LUMICE_AnalyzePath* path, const LUMICE_AnalyzeDensity* density,
                                          const std::array<double, 3>& sun, int samples,
                                          const std::vector<LUMICE_AnalyzeSkyPixel>& pixels,

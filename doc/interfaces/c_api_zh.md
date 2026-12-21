@@ -45,7 +45,7 @@ Lumice 的 C API 按能力拆成六个头文件，每个能力一个；按用到
 ```c
 // lumice_api_version.h——叶子头；在使用该宏的文件里显式包含
 //（lumice_base.h 刻意不包含它，原因见下）
-#define LUMICE_API_VERSION 505        // ABI 版本，编码为 major*100 + minor（v5.05）
+#define LUMICE_API_VERSION 507        // ABI 版本，编码为 major*100 + minor（v5.07）
 // v5.04 追加 SceneSetExclusiveColors、SetNaturalVisible、FrameGetColorAssignment
 // 和 LUMICE_ColorAssignment；既有符号及结构体布局不变。
 // v5.03 追加 GetActiveScatteringLayerCount；既有符号及结构体布局不变。
@@ -211,6 +211,16 @@ GUI 消费与共享游标边界见 [Analyze 交互合同](../gui/analyze-interac
 没有 shim、别名、旧 JSON schema 兼容面或 `raypath` CLI；`lumice_analyze.h` 不是旧请求/结果的替代拼写。
 MC `analyze`、`render`、`benchmark`、过滤、染色与独立 analytic 库导出面保留。
 
+### 全天光路功率轮廓（ABI 507）
+
+`LUMICE_AnalyzePathFluxControlled` 接收 1 至 64 条同晶形、同折射率的面序及其正整数重数、
+取向密度和指向点太阳的单位向量。每组取 4096 至 1048576 个样本，另传入序列种子。
+取消控制可传空。调用方负责对称展开和重数。通过 `LUMICE_AnalyzeGetFluxContour` 读取
+结果持有的单位视线端点对，每对沿较短大圆弧连接。用 `LUMICE_AnalyzeResultDestroy` 释放。
+三组功率与有效样本数依次对应建场、拟合阈值、独立复核。比例取值为 0 至 1。
+只有 `LUMICE_FLUX_RESOLVED` 返回轮廓。固定轴、点像、未检出功率、精度不足和取消各有状态。
+详见[数值定义与局限](../gui/path-inspector.md#power-contours-at-narrow-and-broad-tilt)。
+
 ### Q² 走廊壁与 TIR Profile（v5.02）
 
 独立的 typed BoundaryTrace，不扩充旧 CurveKind，也不进入焦散/旧 Profile 分派。
@@ -247,6 +257,29 @@ ProfileDefaults 的选项控制上下文校验、掠射提示及相对秩判据�
 完整 C 消费合同与后续 Inspector 接入顺序见[英文接口文档](c_api.md#q²-corridor-boundaries-and-tir-profiles-v502)。
 新增符号由 `lumice_analyze.h` 进入 engine/test-api 自动导出面；独立 analytic ABI 不变。
 不含 GUI、亮脊、包络、手绘或色散曲线追踪。
+
+### 实验性灯光 JSON 字段
+
+场景 JSON 支持在灯光下配置 `crystal_xy`、`snow_reflection` 和
+`integrate_entry`，详见[配置说明](../configuration.md)。加载、提交和灯光
+之间的几何更新会保留这些字段。切换为太阳光时会清除。现有
+`LUMICE_LightGeometry` 结构保持原布局，实验字段通过 JSON 设置。
+
+### Q² 光学掠射边界（v5.06）
+
+`AnalyzeTraceGrazingBoundariesControlled` 与走廊边界查询共用参数、取消机制和读取器。
+它要求两个自由转轴及至少两个面，允许部分内反射，按无限延伸的晶面求光学极限。
+原有的走廊查询仍然只返回有限孔径边界和内部全反射临界线。
+
+入射掠射和内部接缝的残差分别为相应步骤的带符号入射余弦。
+出射掠射的残差为出射面向外的入射余弦减去 `sqrt(1 - 1/n²)`。
+在临界点，取最后一段内部光线在出射面上的切向分量，归一化得到出射方向。
+展开后为平行平板时，出射临界与入射掠射重合，仅返回入射线。
+内部接缝如 3-1-5-8-2 中的第 5、8 面即使重合，仍按各自的步骤返回。
+
+可读取面号、从 0 开始的步骤、分支、端点、q、残差和几何节点中的 param、pose、u、sky、arclength。
+走廊余量和天空雅可比为 NaN，regular 为假，不使用导数和侧探针字段。
+这些点仅供几何参考，无亮度或 TIR Profile。有限采样可能漏掉小环和相切点，需查看覆盖统计。
 
 ### 留存能力的版本记录
 

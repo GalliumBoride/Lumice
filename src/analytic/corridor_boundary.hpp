@@ -13,7 +13,7 @@ struct DiscoveryStop;
 // Internal Q^2 contours, deliberately NOT PoseCurveKind additions: these are neither
 // caustics nor inputs to existing Profile/C enum dispatch. No representative ray is
 // implied at a wall (Evaluate's positive-area gate is intentionally not used).
-enum class BoundaryKind { kCorridorWall, kInternalTir };
+enum class BoundaryKind { kCorridorWall, kInternalTir, kEntryGrazing, kExitGrazing, kInternalGrazing };
 enum class BoundaryEnd { kClosed, kDomain, kOptical, kCorridor, kUnresolved, kBudget, kCancelled, kDeadline };
 enum class BoundaryStatus { kSampled, kInvalidInput, kBudget, kCancelled, kDeadline };
 
@@ -42,7 +42,7 @@ struct BoundaryNode {
 
 struct BoundaryArc {
   BoundaryKind kind = BoundaryKind::kCorridorWall;
-  int step = -1;    // literal sequence index, entry=0; internal indices only
+  int step = -1;    // literal sequence index, entry=0; walls have no step
   int face = -1;    // physical face number, repeated faces retain distinct steps
   int branch = -1;  // result-local identity in Q, never deduplicated in u or sky
   std::vector<BoundaryNode> nodes;
@@ -85,6 +85,12 @@ struct BoundaryTrace {
 BoundaryTrace TraceCorridorBoundaries(const FaceNormalTable& normals, const FacePolygonTable& polygons,
                                       const int* slots, int slot_count, double refractive_index, const double sun[3],
                                       const PoseManifold& manifold, const BoundaryOptions& options = {});
+
+// Optical closure only, with partial reflections allowed and no finite-face gate.
+// Nodes carry limiting sky positions, not regular two-sided derivatives or flux.
+BoundaryTrace TraceGrazingBoundaries(const FaceNormalTable& normals, const FacePolygonTable& polygons, const int* slots,
+                                     int slot_count, double refractive_index, const double sun[3],
+                                     const PoseManifold& manifold, const BoundaryOptions& options = {});
 
 }  // namespace lumice::analytic
 

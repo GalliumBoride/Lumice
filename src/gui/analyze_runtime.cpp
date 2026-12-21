@@ -211,9 +211,7 @@ void AnalyzeRuntime::Reset() {
   status_ = "No path. Open a literal path to inspect it.";
 }
 void AnalyzeRuntime::SaveCache() {
-  if (!ready_ || pending_ ||
-      (worker_.valid() && worker_epoch_ == epoch_ && active_work_ != Work::kBandSum && active_work_ != Work::kTerrain &&
-       active_work_ != Work::kSphere && active_work_ != Work::kBoundaries)) {
+  if (!ready_ || pending_ || (worker_.valid() && worker_epoch_ == epoch_ && !IndependentWork())) {
     return;
   }
   const auto skeleton = model_.EffectiveSkeleton();
@@ -289,7 +287,7 @@ void AnalyzeRuntime::SetInspectorOpen(bool open) {
 bool AnalyzeRuntime::MainViewBusy() const {
   const auto relevant = [](Work work) {
     return work == Work::kTrace || work == Work::kBoundaries || work == Work::kSelection || work == Work::kFiber ||
-           work == Work::kBandSum || work == Work::kRandomRadial;
+           work == Work::kBandSum || work == Work::kRandomRadial || work == Work::kGrazing || work == Work::kFlux;
   };
   return !cancelled_ &&
          ((pending_ && relevant(*pending_)) || (worker_.valid() && worker_epoch_ == epoch_ && relevant(active_work_)));
@@ -379,8 +377,7 @@ void AnalyzeRuntime::Request(Work work) {
     ready_ = band_complete_ = terrain_complete_ = false;
   }
   // Cursor work coalesces behind orthogonal work, never cancelling/starving BandSum.
-  if (ticket_ && (work == Work::kTrace || (active_work_ != Work::kBandSum && active_work_ != Work::kTerrain &&
-                                           active_work_ != Work::kSphere && active_work_ != Work::kBoundaries))) {
+  if (ticket_ && (work == Work::kTrace || !IndependentWork())) {
     ticket_->RequestStop();
   }
   ++revision_;
@@ -422,6 +419,9 @@ void AnalyzeRuntime::Start() {
   } else if (ready_ && !model_.Curves().boundaries_attempted) {
     // Before Fiber sources can be appended: ordinary curve indices never move.
     work = Work::kBoundaries;
+  } else if (ready_ && display_.ShowGrazing() && !snapshot_->grazing && model_.Curves().dimension == 2 &&
+             input_.faces.size() >= 2) {
+    work = Work::kGrazing;
   } else if (ready_ && model_.EffectiveSkeleton().family == presenter::Skeleton::kRandom &&
              (!snapshot_->radial || (!snapshot_->radial_initialized && display_.profile != InspectorProfile::kFiber))) {
     work = Work::kRandomRadial;
@@ -429,6 +429,8 @@ void AnalyzeRuntime::Start() {
              (!snapshot_->sphere ||
               (SpectralEnabled() && !snapshot_->sphere->spectral_requested && snapshot_->sphere->error == LUMICE_OK))) {
     work = Work::kSphere;
+  } else if (ready_ && display_.flux_contour && !snapshot_->flux) {
+    work = Work::kFlux;
   } else if (ready_ && BandSumEnabled() && !band_complete_) {
     work = Work::kBandSum;
   } else if (pending_) {
@@ -465,8 +467,7 @@ void AnalyzeRuntime::Poll() {
   if (!worker_.valid() || worker_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
     return;
   }
-  const bool orthogonal = active_work_ == Work::kBandSum || active_work_ == Work::kTerrain ||
-                          active_work_ == Work::kSphere || active_work_ == Work::kBoundaries;
+  const bool orthogonal = IndependentWork();
   const bool current = worker_epoch_ == epoch_ && !presenter::QueryTicket::ShouldStop(ticket_.get());
   try {
     const auto result = worker_.get();
@@ -495,6 +496,10 @@ void AnalyzeRuntime::Poll() {
           }
           model_.Adopt(std::move(curves));
           RestoreSelection(model_, cursor);  // Boundary arrival never chooses a piece for the user.
+        } else if (result->work == Work::kGrazing) {
+          snapshot_->grazing = std::move(result->snapshot->grazing);
+        } else if (result->work == Work::kFlux) {
+          snapshot_->flux = std::move(result->snapshot->flux);
         } else if (result->work == Work::kBandSum) {
           snapshot_->raster = std::move(result->snapshot->raster);
           band_complete_ = true;
@@ -549,6 +554,14 @@ void AnalyzeRuntime::Poll() {
         curves.boundaries_attempted = true;
         model_.Adopt(std::move(curves));
         RestoreSelection(model_, result_cursor);
+      } else if (active_work_ == Work::kGrazing) {
+        snapshot_ = std::make_shared<InspectorSnapshot>(*snapshot_);
+        auto failed = std::make_shared<presenter::GrazingOverlay>();
+        failed->incomplete = true;
+        snapshot_->grazing = std::move(failed);
+      } else if (active_work_ == Work::kFlux) {
+        snapshot_ = std::make_shared<InspectorSnapshot>(*snapshot_);
+        snapshot_->flux = std::make_shared<presenter::FluxOverlay>();
       } else if (active_work_ == Work::kBandSum) {
         snapshot_ = std::make_shared<InspectorSnapshot>(*snapshot_);
         snapshot_->raster.error = LUMICE_ERR_UNKNOWN;
@@ -629,6 +642,18 @@ AnalyzeRuntime::Completion AnalyzeRuntime::Compute(presenter::InspectorInput inp
     presenter::QueryInspectorBoundaries(input, manifold, curves, ticket.get());
     model.Adopt(std::move(curves));
     out.model = std::move(model);
+    out.snapshot = std::move(next);
+    return out;
+  }
+  if (work == Work::kGrazing) {
+    next->grazing = std::make_shared<presenter::GrazingOverlay>(
+        presenter::QueryInspectorGrazing(input, manifold, model.Curves(), ticket.get()));
+    out.snapshot = std::move(next);
+    return out;
+  }
+  if (work == Work::kFlux) {
+    next->flux = std::make_shared<presenter::FluxOverlay>(
+        presenter::QueryFlux(input, WithoutFibers(model.Curves()).members, ticket->Control()));
     out.snapshot = std::move(next);
     return out;
   }
@@ -1247,6 +1272,16 @@ void AnalyzeRuntime::Apply(const InspectorEdit& edit) {
     }
     case Kind::kCorridorWalls:
       display_.corridor_walls = edit.enabled;
+      break;
+    case Kind::kFluxContour:
+      display_.flux_contour = edit.enabled;
+      Start();
+      break;
+    case Kind::kGrazing:
+      if (edit.index >= 0 && edit.index < static_cast<int>(display_.grazing.size())) {
+        display_.grazing[edit.index] = edit.enabled;
+        Start();
+      }
       break;
     case Kind::kTirMarkers:
       display_.tir_markers = edit.enabled;

@@ -608,6 +608,7 @@ set(lumice_core_src
   "${PROJ_SRC_DIR}/core/device_filter_desc.cpp"
   "${PROJ_SRC_DIR}/core/divergent_sampler.cpp"
   "${PROJ_SRC_DIR}/core/lamp_path_plan.cpp"
+  "${PROJ_SRC_DIR}/core/lamp_aperture.cpp"
   "${PROJ_SRC_DIR}/core/filter_spec.cpp"
   "${PROJ_SRC_DIR}/core/geo3d.cpp"
   "${PROJ_SRC_DIR}/core/geo3d_closedform.cpp"
@@ -1088,6 +1089,7 @@ set(lumice_analytic_kernel_src
   "${PROJ_SRC_DIR}/analytic/pose_density.cpp"
   "${PROJ_SRC_DIR}/analytic/sky_blur_field.cpp"
   "${PROJ_SRC_DIR}/analytic/band_sum.cpp"
+  "${PROJ_SRC_DIR}/analytic/path_flux.cpp"
   "${PROJ_SRC_DIR}/analytic/path_feature_discovery.cpp"
   "${PROJ_SRC_DIR}/analytic/diagnostic_batch.cpp"
   "${PROJ_SRC_DIR}/analytic/diagnostic_capi.cpp"
@@ -1384,6 +1386,11 @@ target_include_directories(lumice_lamp_scene PUBLIC "${PROJ_SRC_DIR}")
 
 # Add subdirectory
 add_subdirectory(src)
+
+# Standalone analysis client, built on request with the same public API as the GUI.
+add_executable(FluxQuery EXCLUDE_FROM_ALL examples/path_flux/query.cpp)
+target_link_libraries(FluxQuery PRIVATE lumice)
+target_include_directories(FluxQuery PRIVATE "${PROJ_SRC_DIR}/include")
 
 if(BUILD_TEST)
   enable_testing()

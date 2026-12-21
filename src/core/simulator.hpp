@@ -24,6 +24,10 @@
 
 namespace lumice {
 
+struct LampAperture;
+namespace divergent {
+struct LampGuide;
+}
 class FilterSpec;
 class RayAllocationOnline;
 
@@ -291,6 +295,8 @@ class Simulator {
     uint32_t lamp_paths = kInvalidId;
     std::optional<IlluminantType> lamp_illuminant;
     std::vector<uint32_t> lamp_cdf;
+    std::shared_ptr<const LampAperture> lamp_aperture;
+    std::shared_ptr<const divergent::LampGuide> lamp_guide;
   };
   // `emitted_weight` is the per-ray spectral weight to CHARGE THE NORMALIZATION
   // DENOMINATOR with, deliberately separate from `wl_param.weight_`, which is the

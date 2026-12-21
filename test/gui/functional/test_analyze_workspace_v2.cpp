@@ -148,6 +148,13 @@ struct WorkspaceCleanup {
       ImGui::LogFinish();
     }
     const auto reset = [] {
+      for (int i = 0; i < 3; ++i) {
+        gui::WorkspaceInspector().Apply({ gui::InspectorEdit::Kind::kGrazing, i });
+      }
+      // These session preferences intentionally survive scene changes.
+      // Do not let one screenshot fixture determine the next test's defaults.
+      gui::WorkspaceInspector().Apply({ gui::InspectorEdit::Kind::kCorridorWalls });
+      gui::WorkspaceInspector().Apply({ gui::InspectorEdit::Kind::kFluxContour });
       gui::WorkspaceInspector().Apply({ gui::InspectorEdit::Kind::kSkyMap });
       gui::ResetAnalyzeWorkspace(false);
     };
@@ -557,6 +564,140 @@ bool SameRowsAsFrame(std::uint8_t symmetry) {
 }  // namespace
 
 void RegisterAnalyzeWorkspaceV2Tests(ImGuiTestEngine* engine) {
+  {
+    auto* test = IM_REGISTER_TEST(engine, "analyze_workspace_v2", "flux_contour_wide_column");
+    test->GuiFunc = DrawFixture;
+    test->TestFunc = [](ImGuiTestContext* ctx) {
+      StartWorkspace(ctx);
+      const WorkspaceCleanup cleanup{ ctx };
+      SeedMappedScene();
+      auto& crystal = gui::g_state.crystals[1];
+      crystal.height = 1;
+      crystal.zenith = { gui::AxisDistType::kGauss, 90, 12 };
+      crystal.roll = { gui::AxisDistType::kUniform, 0, 360 };
+      crystal.axis_preset = gui::AxisPreset::kColumn;
+      gui::g_state.sun.altitude = 20;
+      gui::g_state.analysis.list.SetReadSymmetry(0);
+      IM_CHECK(InstallPayload(ctx, Payload({ Entry("C0:3-5", 80, 0, 0, { 3, 5 }) })));
+      g_probe.upload_picture = true;
+      gui::g_state.renderer.lens_type = gui::kLensTypeDualFisheyeEqualArea;
+      ctx->Yield(3);
+      ctx->ItemClick(RowRef("C0:3-5").c_str());
+      auto& runtime = gui::WorkspaceInspector();
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      ToggleCanvasLayer(ctx, "mc");
+      ToggleCanvasLayer(ctx, "density");
+      ToggleCanvasLayer(ctx, "entry_grazing");
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      IM_CHECK(CaptureWorkspace(ctx, "tilt12_ideal.png"));
+      ToggleCanvasLayer(ctx, "flux_contour");
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      IM_CHECK(runtime.Display().flux_contour);
+      IM_CHECK(runtime.Snapshot().flux != nullptr);
+      IM_CHECK(runtime.Snapshot().flux->view.segment_count > 0);
+      IM_CHECK(std::abs(runtime.Snapshot().flux->view.checked_fraction - .90) <= .02);
+      IM_CHECK(CaptureWorkspace(ctx, "tilt12_flux.png"));
+      ToggleCanvasLayer(ctx, "arcs");
+      IM_CHECK(CaptureWorkspace(ctx, "tilt12_density.png"));
+      ToggleCanvasLayer(ctx, "flux_contour");
+      IM_CHECK(!runtime.Display().flux_contour);
+    };
+  }
+  {
+    auto* test = IM_REGISTER_TEST(engine, "analyze_workspace_v2", "flux_contour_changes_with_literal_path");
+    test->GuiFunc = DrawFixture;
+    test->TestFunc = [](ImGuiTestContext* ctx) {
+      StartWorkspace(ctx);
+      const WorkspaceCleanup cleanup{ ctx };
+      SeedMappedScene();
+      auto& crystal = gui::g_state.crystals[1];
+      crystal.height = 1;
+      crystal.zenith = { gui::AxisDistType::kGauss, 90, 12 };
+      crystal.roll = { gui::AxisDistType::kUniform, 0, 360 };
+      crystal.axis_preset = gui::AxisPreset::kColumn;
+      gui::g_state.sun.altitude = 5;
+      gui::g_state.analysis.list.SetReadSymmetry(0);
+      IM_CHECK(InstallPayload(
+          ctx, Payload({ Entry("C0:3-5-1-8", 45, 0, 0, { 3, 5, 1, 8 }), Entry("C0:4-1-2", 30, 0, 0, { 4, 1, 2 }),
+                         Entry("C0:3-4-5-1", 25, 0, 0, { 3, 4, 5, 1 }) })));
+      g_probe.upload_picture = true;
+      gui::g_state.renderer.lens_type = gui::kLensTypeDualFisheyeEqualArea;
+      ctx->Yield(3);
+      auto& runtime = gui::WorkspaceInspector();
+      double previous = 0;
+      const auto select = [&](const char* label, const char* image) {
+        ctx->ItemClick(RowRef(label).c_str());
+        IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+        if (gui::AnalyzeMainCanvasLayers().show_mc) {
+          ToggleCanvasLayer(ctx, "mc");
+        }
+        if (!runtime.Display().flux_contour) {
+          ToggleCanvasLayer(ctx, "flux_contour");
+        }
+        IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+        IM_CHECK(runtime.Snapshot().flux != nullptr);
+        const auto& v = runtime.Snapshot().flux->view;
+        IM_CHECK(v.status == LUMICE_FLUX_RESOLVED && v.segment_count > 0);
+        IM_CHECK(std::abs(v.checked_fraction - .9) <= .02);
+        IM_CHECK(v.threshold != previous);
+        previous = v.threshold;
+        IM_CHECK(CaptureWorkspace(ctx, image));
+      };
+      select("C0:3-5-1-8", "flux_3518.png");
+      select("C0:4-1-2", "flux_412.png");
+      select("C0:3-4-5-1", "flux_3451.png");
+      ToggleCanvasLayer(ctx, "flux_contour");
+    };
+  }
+  {
+    auto* test = IM_REGISTER_TEST(engine, "analyze_workspace_v2", "grazing_layers_column_31582");
+    test->GuiFunc = DrawFixture;
+    test->TestFunc = [](ImGuiTestContext* ctx) {
+      StartWorkspace(ctx);
+      const WorkspaceCleanup cleanup{ ctx };
+      SeedMappedScene();
+      auto& crystal = gui::g_state.crystals[1];
+      crystal.height = 1;
+      crystal.zenith = { gui::AxisDistType::kGauss, 90, 0.1f };
+      crystal.roll = { gui::AxisDistType::kUniform, 0, 360 };
+      crystal.axis_preset = gui::AxisPreset::kColumn;
+      gui::g_state.sun.altitude = 20;
+      gui::g_state.analysis.list.SetReadSymmetry(0);
+      IM_CHECK(InstallPayload(ctx, Payload({ Entry("C0:3-1-5-8-2", 80, 0, 0, { 3, 1, 5, 8, 2 }) })));
+      g_probe.upload_picture = true;
+      gui::g_state.renderer.lens_type = gui::kLensTypeDualFisheyeEqualArea;
+      ctx->Yield(3);
+      ctx->ItemClick(RowRef("C0:3-1-5-8-2").c_str());
+      auto& runtime = gui::WorkspaceInspector();
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      IM_CHECK(!runtime.Snapshot().grazing);
+      ToggleCanvasLayer(ctx, "mc");
+      ToggleCanvasLayer(ctx, "tir_arcs");
+      ToggleCanvasLayer(ctx, "entry_grazing");
+      ToggleCanvasLayer(ctx, "exit_grazing");
+      ToggleCanvasLayer(ctx, "internal_grazing");
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      IM_CHECK(runtime.Snapshot().grazing != nullptr);
+      IM_CHECK(!runtime.Snapshot().grazing->incomplete);
+      const auto& lines = runtime.Snapshot().grazing->lines;
+      IM_CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& line) {
+        return line.kind == LUMICE_ANALYZE_INTERNAL_GRAZING && line.steps == std::vector<int>({ 2, 3 });
+      }));
+      const auto& enabled = runtime.Display().grazing;
+      IM_CHECK(std::all_of(enabled.begin(), enabled.end(), [](bool layer) { return layer; }));
+      IM_CHECK(CaptureWorkspace(ctx, "grazing_column_31582.png"));
+      ctx->ItemClick(kLayers);
+      ctx->SetRef("//$FOCUSED");
+      ctx->Yield(2);
+      IM_CHECK(CaptureWorkspace(ctx, "grazing_layers_menu.png"));
+      ClosePopup(ctx);
+      ToggleCanvasLayer(ctx, "corridor_walls");
+      ToggleCanvasLayer(ctx, "density");
+      ToggleCanvasLayer(ctx, "tir_arcs");
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      IM_CHECK(CaptureWorkspace(ctx, "grazing_column_31582_aperture.png"));
+    };
+  }
   {
     auto* test =
         IM_REGISTER_TEST(engine, "analyze_workspace_v2", "tir_arcs_and_geometry_walls_share_real_camera_and_cursor");

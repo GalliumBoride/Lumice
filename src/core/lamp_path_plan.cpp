@@ -33,6 +33,21 @@ bool UnfoldLampPath(const std::vector<IdType>& path, const Crystal& crystal, div
   out.nx = static_cast<float>(kHexFaceCos[entry]);
   out.ny = static_cast<float>(kHexFaceSin[entry]);
   out.basal_exit = path.back() <= 2 ? 1 : 0;
+  // In the unfolded tiling every hexagon has the same three pairs of
+  // supporting normals. Only its centre changes under side reflections.
+  const auto unfold = [&](size_t i, double x, double y) {
+    for (size_t j = i - 1; j > 0; --j) {
+      if (path[j] <= 2) {
+        continue;
+      }
+      const int f = path[j] - 3;
+      const double step = 2 * (kApothem - x * kHexFaceCos[f] - y * kHexFaceSin[f]);
+      x += step * kHexFaceCos[f];
+      y += step * kHexFaceSin[f];
+    }
+    return Line{ x * kHexFaceCos[entry] + y * kHexFaceSin[entry] - kApothem,
+                 y * kHexFaceCos[entry] - x * kHexFaceSin[entry] };
+  };
   for (size_t i = 0; i < path.size(); ++i) {
     IdType poly = 0;
     while (poly < 8 && crystal.GetFn(poly) != path[i]) {
@@ -46,6 +61,12 @@ bool UnfoldLampPath(const std::vector<IdType>& path, const Crystal& crystal, div
       continue;
     }
     if (path[i] <= 2) {
+      if (i + 1 == path.size()) {
+        const auto center = unfold(i, 0, 0);
+        out.exit_x = static_cast<float>(center.m);
+        out.exit_y = static_cast<float>(center.b);
+        out.exit_slab = static_cast<uint32_t>(i - 1) - out.sides;
+      }
       if (out.z_sign == 0) {
         out.z_sign = path[i] == 1 ? 1 : -1;
       }
@@ -53,18 +74,7 @@ bool UnfoldLampPath(const std::vector<IdType>& path, const Crystal& crystal, div
     }
     const int face = path[i] - 3;
     auto project = [&](int v) {
-      double x = divergent::kLampVertexRadius * kHexVtxCos[v], y = divergent::kLampVertexRadius * kHexVtxSin[v];
-      for (size_t j = i - 1; j > 0; --j) {
-        if (path[j] <= 2) {
-          continue;
-        }
-        const int f = path[j] - 3;
-        const double step = 2 * (kApothem - x * kHexFaceCos[f] - y * kHexFaceSin[f]);
-        x += step * kHexFaceCos[f];
-        y += step * kHexFaceSin[f];
-      }
-      return Line{ x * kHexFaceCos[entry] + y * kHexFaceSin[entry] - kApothem,
-                   y * kHexFaceCos[entry] - x * kHexFaceSin[entry] };
+      return unfold(i, divergent::kLampVertexRadius * kHexVtxCos[v], divergent::kLampVertexRadius * kHexVtxSin[v]);
     };
     auto lo = project((face + 1) % 6), hi = project(face);
     if (out.sides % 2) {
@@ -79,6 +89,19 @@ bool UnfoldLampPath(const std::vector<IdType>& path, const Crystal& crystal, div
     b[1] = static_cast<float>(lo.b);
     b[2] = static_cast<float>(hi.m);
     b[3] = static_cast<float>(hi.b);
+  }
+  // Only these two geometries admit the specialized strip integrals.
+  if (out.sides == 0 && out.basal_exit) {
+    out.recipe = 1;
+    for (size_t j = 2; j < path.size(); ++j) {
+      if (path[j] == path[j - 1]) {
+        out.recipe = 0;
+      }
+    }
+  } else if (path.size() == 5 && path[1] <= 2 && path[2] >= 3 && path[3] >= 3 && path[4] == 3 - path[1] &&
+             (path[3] + 6 - path[2]) % 6 == 3) {
+    const int turn = (path[2] + 6 - path[0]) % 6;
+    out.recipe = turn == 2 ? 2 : (turn == 4 ? 3 : 0);
   }
   // Every lower bound must lie below every upper bound. Nearly parallel
   // pairs need not tighten the proposal; the actual trace remains decisive.
@@ -141,6 +164,7 @@ const char* MakeLampPlan(const CrystalParam& param, const Crystal& crystal, cons
                          const std::vector<WlEntry>& pool, size_t populations, bool injected,
                          divergent::LampPlan& plan) {
   plan.count = 0;
+  plan.integrate_entry = 0;
   if (injected || populations != 1) {
     return "requires one generated population";
   }

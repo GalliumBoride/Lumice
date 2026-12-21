@@ -12,6 +12,7 @@
 #include "analytic/caustic_continuation.hpp"
 #include "analytic/curve_profile.hpp"
 #include "analytic/dp_critical.hpp"
+#include "analytic/path_flux.hpp"
 #include "analytic/random_radial.hpp"
 #include "analytic/sky_blur_field.hpp"
 #include "include/lumice_analyze.h"
@@ -101,13 +102,15 @@ a::CrystalShape Shape(const LUMICE_AnalyzeCrystal& c) {
   s.lower_wedge_deg = c.lower_wedge_deg;
   return s;
 }
-bool SameShape(const LUMICE_AnalyzePath& x, const LUMICE_AnalyzePath& y) {
+bool SameCrystal(const LUMICE_AnalyzePath& x, const LUMICE_AnalyzePath& y) {
   const auto& p = x.shape;
   const auto& q = y.shape;
   return p.kind == q.kind && p.height == q.height && p.upper_h == q.upper_h && p.lower_h == q.lower_h &&
          p.upper_wedge_deg == q.upper_wedge_deg && p.lower_wedge_deg == q.lower_wedge_deg &&
-         std::equal(std::begin(p.face_distance), std::end(p.face_distance), q.face_distance) &&
-         x.value.faces() == y.value.faces();
+         std::equal(std::begin(p.face_distance), std::end(p.face_distance), q.face_distance);
+}
+bool SameShape(const LUMICE_AnalyzePath& x, const LUMICE_AnalyzePath& y) {
+  return SameCrystal(x, y) && x.value.faces() == y.value.faces();
 }
 std::vector<const a::PathIntrinsic*> Wavelengths(const LUMICE_AnalyzePath& path,
                                                  const LUMICE_AnalyzePath* const* wavelengths, int count) {
@@ -285,6 +288,7 @@ struct LUMICE_AnalyzeResult_ {
     kFiber,
     kCritical,
     kBandSum,
+    kFlux,
     kSpectralTir,
     kCollapsedFiber,
     kRandomRadial,
@@ -322,6 +326,8 @@ struct LUMICE_AnalyzeResult_ {
   std::vector<double> collapsed_intervals;
   std::vector<double> brightness;
   LUMICE_AnalyzeBandMap band_view{};
+  LUMICE_AnalyzeFluxContour flux_view{};
+  std::vector<LUMICE_AnalyzeFluxSegment> flux_segments;
   a::DpCriticalResult critical;
   std::vector<LUMICE_AnalyzeCriticalPoint> critical_points;
   LUMICE_AnalyzeCriticalPoints critical_view{};
@@ -1322,6 +1328,68 @@ LUMICE_ErrorCode LUMICE_AnalyzeGetBandMap(const LUMICE_AnalyzeResult* result, LU
   return LUMICE_OK;
 }
 
+LUMICE_ErrorCode LUMICE_AnalyzePathFluxControlled(const LUMICE_AnalyzeFluxMember* members, int count,
+                                                  const LUMICE_AnalyzeDensity* density, const double sun[3],
+                                                  int draws_per_set, unsigned int sequence,
+                                                  const LUMICE_AnalyzeControl* control, LUMICE_AnalyzeResult** out) {
+  if (!members || !density || !sun || !out) {
+    return LUMICE_ERR_NULL_ARG;
+  }
+  if (*out || !a::ValidateUnitVector(sun) || count < 1 || count > 64 || draws_per_set < 4096 ||
+      draws_per_set > 1048576) {
+    return LUMICE_ERR_INVALID_VALUE;
+  }
+  for (int i = 0; i < count; ++i) {
+    const auto* path = members[i].path;
+    if (!path) {
+      return LUMICE_ERR_NULL_ARG;
+    }
+    if (members[i].multiplicity < 1 || !SameCrystal(*path, *members[0].path) ||
+        path->value.field().RefractiveIndex() != members[0].path->value.field().RefractiveIndex()) {
+      return LUMICE_ERR_INVALID_VALUE;
+    }
+  }
+  return Guard([&] {
+    std::vector<a::FluxMember> paths;
+    for (int i = 0; i < count; ++i) {
+      const auto& p = *members[i].path;
+      paths.push_back({ &p.normals, &p.polygons, &p.slots, members[i].multiplicity });
+    }
+    a::DiscoveryStop stop;
+    stop.token = control ? &control->token : nullptr;
+    auto result = std::make_unique<LUMICE_AnalyzeResult>(LUMICE_AnalyzeResult::Kind::kFlux);
+    const auto contour = a::EstimateFluxContour(paths, members[0].path->value.field().RefractiveIndex(), density->law,
+                                                density->value, sun, draws_per_set, sequence, stop);
+    for (const auto& s : contour.segments) {
+      auto& segment = result->flux_segments.emplace_back();
+      std::copy_n(s[0].begin(), 3, segment.a);
+      std::copy_n(s[1].begin(), 3, segment.b);
+    }
+    auto& view = result->flux_view;
+    view.status = static_cast<int>(contour.status);
+    std::copy_n(contour.power, 3, view.power);
+    std::copy_n(contour.effective, 3, view.effective_samples);
+    view.threshold = contour.threshold;
+    view.fitted_fraction = contour.fitted;
+    view.checked_fraction = contour.checked;
+    view.draws_per_set = contour.draws;
+    view.segments = result->flux_segments.empty() ? nullptr : result->flux_segments.data();
+    view.segment_count = static_cast<int>(result->flux_segments.size());
+    Publish(std::move(result), out);
+  });
+}
+LUMICE_ErrorCode LUMICE_AnalyzeGetFluxContour(const LUMICE_AnalyzeResult* result, LUMICE_AnalyzeFluxContour* out) {
+  Clear(out);
+  if (!result || !out) {
+    return LUMICE_ERR_NULL_ARG;
+  }
+  if (result->kind != LUMICE_AnalyzeResult::Kind::kFlux) {
+    return LUMICE_ERR_INVALID_VALUE;
+  }
+  *out = result->flux_view;
+  return LUMICE_OK;
+}
+
 LUMICE_ErrorCode LUMICE_AnalyzeBoundaryDefaults(LUMICE_AnalyzeBoundaryOptions* out) {
   if (!out) {
     return LUMICE_ERR_NULL_ARG;
@@ -1330,11 +1398,11 @@ LUMICE_ErrorCode LUMICE_AnalyzeBoundaryDefaults(LUMICE_AnalyzeBoundaryOptions* o
   *out = { p.grid_n, p.max_evaluations, p.max_step, p.q_tolerance, p.max_refinement };
   return LUMICE_OK;
 }
-LUMICE_ErrorCode LUMICE_AnalyzeTraceCorridorBoundariesControlled(const LUMICE_AnalyzePath* path, const double sun[3],
-                                                                 const LUMICE_AnalyzeManifold* manifold,
-                                                                 const LUMICE_AnalyzeBoundaryOptions* options,
-                                                                 const LUMICE_AnalyzeControl* control,
-                                                                 LUMICE_AnalyzeResult** out) {
+namespace {
+LUMICE_ErrorCode TraceBoundaries(const LUMICE_AnalyzePath* path, const double sun[3],
+                                 const LUMICE_AnalyzeManifold* manifold, const LUMICE_AnalyzeBoundaryOptions* options,
+                                 const LUMICE_AnalyzeControl* control, LUMICE_AnalyzeResult** out,
+                                 decltype(&a::TraceCorridorBoundaries) trace) {
   if (!path || !sun || !manifold || !out) {
     return LUMICE_ERR_NULL_ARG;
   }
@@ -1355,9 +1423,8 @@ LUMICE_ErrorCode LUMICE_AnalyzeTraceCorridorBoundariesControlled(const LUMICE_An
     stop.token = control ? &control->token : nullptr;
     p.stop = control ? &stop : nullptr;
     auto r = std::make_unique<LUMICE_AnalyzeResult>(LUMICE_AnalyzeResult::Kind::kBoundaryTrace);
-    r->boundary_trace =
-        a::TraceCorridorBoundaries(path->normals, path->polygons, path->slots.data(), Count(path->slots.size()),
-                                   path->value.field().RefractiveIndex(), sun, m, p);
+    r->boundary_trace = trace(path->normals, path->polygons, path->slots.data(), Count(path->slots.size()),
+                              path->value.field().RefractiveIndex(), sun, m, p);
     if (r->boundary_trace.status == a::BoundaryStatus::kInvalidInput) {
       throw std::invalid_argument("boundary options/context");
     }
@@ -1368,6 +1435,22 @@ LUMICE_ErrorCode LUMICE_AnalyzeTraceCorridorBoundariesControlled(const LUMICE_An
     std::copy_n(sun, 3, r->boundary_sun.begin());
     Publish(std::move(r), out);
   });
+}
+}  // namespace
+
+LUMICE_ErrorCode LUMICE_AnalyzeTraceCorridorBoundariesControlled(const LUMICE_AnalyzePath* path, const double sun[3],
+                                                                 const LUMICE_AnalyzeManifold* manifold,
+                                                                 const LUMICE_AnalyzeBoundaryOptions* options,
+                                                                 const LUMICE_AnalyzeControl* control,
+                                                                 LUMICE_AnalyzeResult** out) {
+  return TraceBoundaries(path, sun, manifold, options, control, out, a::TraceCorridorBoundaries);
+}
+LUMICE_ErrorCode LUMICE_AnalyzeTraceGrazingBoundariesControlled(const LUMICE_AnalyzePath* path, const double sun[3],
+                                                                const LUMICE_AnalyzeManifold* manifold,
+                                                                const LUMICE_AnalyzeBoundaryOptions* options,
+                                                                const LUMICE_AnalyzeControl* control,
+                                                                LUMICE_AnalyzeResult** out) {
+  return TraceBoundaries(path, sun, manifold, options, control, out, a::TraceGrazingBoundaries);
 }
 LUMICE_ErrorCode LUMICE_AnalyzeGetBoundaryTrace(const LUMICE_AnalyzeResult* result, LUMICE_AnalyzeBoundaryTrace* out) {
   Clear(out);

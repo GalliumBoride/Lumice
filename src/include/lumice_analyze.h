@@ -85,6 +85,38 @@ LUMICE_API LUMICE_ErrorCode LUMICE_AnalyzeBandSumWithOptions(const LUMICE_Analyz
 
 LUMICE_API LUMICE_ErrorCode LUMICE_AnalyzeGetBandMap(const LUMICE_AnalyzeResult* result, LUMICE_AnalyzeBandMap* out);
 
+// Single-index, point-sun estimate. Borrowed inputs must stay alive and
+// unmodified for this call. All paths must use the same shape and index.
+typedef struct LUMICE_AnalyzeFluxMember_ {
+  const LUMICE_AnalyzePath* path;
+  int multiplicity;
+} LUMICE_AnalyzeFluxMember;
+typedef struct LUMICE_AnalyzeFluxSegment_ {
+  double a[3], b[3];  // Unit sight lines, joined along the short great-circle arc.
+} LUMICE_AnalyzeFluxSegment;
+#define LUMICE_FLUX_RESOLVED 0
+#define LUMICE_FLUX_PINNED 1
+#define LUMICE_FLUX_POINT 2
+#define LUMICE_FLUX_NO_POWER 3
+#define LUMICE_FLUX_UNSTABLE 4
+#define LUMICE_FLUX_CANCELLED 5
+typedef struct LUMICE_AnalyzeFluxContour_ {
+  const LUMICE_AnalyzeFluxSegment* segments;  // Borrowed until AnalyzeResultDestroy.
+  int segment_count, status;
+  double power[3], effective_samples[3];  // Independent fit, threshold and verification samples.
+  double threshold, fitted_fraction, checked_fraction;
+  int draws_per_set;
+} LUMICE_AnalyzeFluxContour;
+// Target 90% of directional A*T power. No contour on any unresolved status.
+// draws_per_set is a total class budget per set, in [4096, 1048576].
+LUMICE_API LUMICE_ErrorCode LUMICE_AnalyzePathFluxControlled(const LUMICE_AnalyzeFluxMember* members, int count,
+                                                             const LUMICE_AnalyzeDensity* density, const double sun[3],
+                                                             int draws_per_set, unsigned int sequence,
+                                                             const LUMICE_AnalyzeControl* control,
+                                                             LUMICE_AnalyzeResult** out);
+LUMICE_API LUMICE_ErrorCode LUMICE_AnalyzeGetFluxContour(const LUMICE_AnalyzeResult* result,
+                                                         LUMICE_AnalyzeFluxContour* out);
+
 // kind: 0 prism, 1 pyramid. height is the prism section's height. The six face distances
 // must be finite and float-representable; negative values are allowed (configuration semantics).
 // Prism-only unused pyramid fields must be zero.
@@ -674,7 +706,10 @@ LUMICE_API LUMICE_ErrorCode LUMICE_AnalyzeGetRandomRadial(const LUMICE_AnalyzeRe
 // All queries below are controlled-only; NULL control means no cancellation.
 typedef enum LUMICE_AnalyzeBoundaryKind_ {
   LUMICE_ANALYZE_CORRIDOR_WALL = 0,
-  LUMICE_ANALYZE_INTERNAL_TIR = 1
+  LUMICE_ANALYZE_INTERNAL_TIR = 1,
+  LUMICE_ANALYZE_ENTRY_GRAZING = 2,
+  LUMICE_ANALYZE_EXIT_GRAZING = 3,
+  LUMICE_ANALYZE_INTERNAL_GRAZING = 4
 } LUMICE_AnalyzeBoundaryKind;
 typedef enum LUMICE_AnalyzeBoundaryEnd_ {
   LUMICE_ANALYZE_BOUNDARY_CLOSED = 0,
@@ -728,6 +763,14 @@ typedef struct LUMICE_AnalyzeBoundaryTrace_ {
 } LUMICE_AnalyzeBoundaryTrace;
 LUMICE_API LUMICE_ErrorCode LUMICE_AnalyzeBoundaryDefaults(LUMICE_AnalyzeBoundaryOptions* out);
 LUMICE_API LUMICE_ErrorCode LUMICE_AnalyzeTraceCorridorBoundariesControlled(
+    const LUMICE_AnalyzePath* path, const double sun[3], const LUMICE_AnalyzeManifold* manifold,
+    const LUMICE_AnalyzeBoundaryOptions* options, const LUMICE_AnalyzeControl* control, LUMICE_AnalyzeResult** out);
+// Optical reference contours for paths with >=2 faces, partial reflections allowed.
+// No finite-aperture test. Exact parallel slabs report coincident limits at entry.
+// Residual is the signed incidence cosine (minus critical cosine at exit). Only
+// geometry.param/pose/u/sky/arclength, q and residual are meaningful on these
+// one-sided limits. regular is false. No ray, profile or flux is implied.
+LUMICE_API LUMICE_ErrorCode LUMICE_AnalyzeTraceGrazingBoundariesControlled(
     const LUMICE_AnalyzePath* path, const double sun[3], const LUMICE_AnalyzeManifold* manifold,
     const LUMICE_AnalyzeBoundaryOptions* options, const LUMICE_AnalyzeControl* control, LUMICE_AnalyzeResult** out);
 LUMICE_API LUMICE_ErrorCode LUMICE_AnalyzeGetBoundaryTrace(const LUMICE_AnalyzeResult* result,

@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <memory>
 
 #include "analytic/curve_profile.hpp"
@@ -94,6 +95,99 @@ LUMICE_AnalyzeNode FiberSeed(const LUMICE_AnalyzePath* path, const double pose[9
     }
   }
   return node;
+}
+
+Result EstimatePower(const Path& path, double altitude, float latitude, float spread, int copies = 1,
+                     const LUMICE_AnalyzeControl* control = nullptr) {
+  const LUMICE_AnalyzeAxisLaw law{ { 1, 0, 360 }, { spread > 0 ? 2 : 0, latitude, spread }, { 1, 0, 360 } };
+  LUMICE_AnalyzeDensity* raw_density = nullptr;
+  EXPECT_EQ(LUMICE_AnalyzeDensityCreate(&law, &raw_density), LUMICE_OK);
+  Density density(raw_density);
+  const LUMICE_AnalyzeFluxMember member{ path.get(), copies };
+  LUMICE_AnalyzeResult* raw = nullptr;
+  EXPECT_EQ(LUMICE_AnalyzePathFluxControlled(&member, 1, density.get(), Sun(altitude).data(), 65536, 17, control, &raw),
+            LUMICE_OK);
+  return Result(raw);
+}
+
+void CheckPower(std::initializer_list<int> faces, double vertical_sun, double narrow, double broad) {
+  const auto path = MakePath(faces);
+  ASSERT_TRUE(path);
+  for (float spread : { .01f, 12.f }) {
+    for (bool vertical : { false, true }) {
+      SCOPED_TRACE(::testing::Message() << "spread=" << spread << " vertical=" << vertical);
+      const auto result = EstimatePower(path, vertical ? vertical_sun : 5., vertical ? 90.f : 0.f, spread);
+      LUMICE_AnalyzeFluxContour v{};
+      EXPECT_EQ(LUMICE_AnalyzeGetFluxContour(result.get(), &v), LUMICE_OK);
+      EXPECT_EQ(v.status, LUMICE_FLUX_RESOLVED);
+      EXPECT_GT(v.segment_count, 0);
+      EXPECT_GT(v.threshold, 0);
+      EXPECT_NEAR(v.fitted_fraction, .90, .002);
+      EXPECT_NEAR(v.checked_fraction, .90, .02);
+      for (int r = 0; r < 3; ++r) {
+        EXPECT_GE(v.effective_samples[r], 2048);
+        if (!vertical) {
+          // Independent Euler draws weighted by |cos(latitude)|, projected area and Fresnel factors.
+          const double expected = spread < 1 ? narrow : broad;
+          EXPECT_NEAR(v.power[r], expected, .065 * expected);
+        }
+      }
+      std::map<std::array<double, 3>, int> degree;
+      for (int i = 0; i < v.segment_count; ++i) {
+        const auto& edge = v.segments[i];
+        for (const auto* d : { edge.a, edge.b }) {
+          ++degree[{ d[0], d[1], d[2] }];
+          EXPECT_NEAR(std::hypot(d[0], d[1], d[2]), 1, 1e-12);
+        }
+      }
+      // No degree-one gaps at the equator, axes or octahedron seams.
+      for (const auto& vertex : degree) {
+        EXPECT_EQ(vertex.second % 2, 0);
+      }
+    }
+  }
+}
+
+TEST(AnalyzeCapi, FluxCoversRareAndCommonPathsAtBothTiltScales) {
+  EXPECT_GE(LUMICE_API_VERSION, 507);
+  CheckPower({ 3, 5, 1, 8 }, -20, 1.105e-5, 1.15e-5);
+  CheckPower({ 4, 1, 2 }, -80, 1.18e-7, 4.89e-8);
+  CheckPower({ 3, 4, 5, 1 }, -59, 1.78e-8, 1.99e-8);
+  CheckPower({ 3, 1, 5, 8, 2 }, -59, 7.81e-10, 8.83e-10);
+}
+
+TEST(AnalyzeCapi, FluxRefusesDegenerateInputsAndRespectsMemberWeights) {
+  const auto path = MakePath();
+  const auto original = EstimatePower(path, 20, 0, 12);
+  const auto copies = EstimatePower(path, 20, 0, 12, 6);
+  LUMICE_AnalyzeFluxContour a{}, b{};
+  ASSERT_EQ(LUMICE_AnalyzeGetFluxContour(original.get(), &a), LUMICE_OK);
+  ASSERT_EQ(LUMICE_AnalyzeGetFluxContour(copies.get(), &b), LUMICE_OK);
+  ASSERT_EQ(a.status, LUMICE_FLUX_RESOLVED);
+  EXPECT_NEAR(b.power[2], 6 * a.power[2], 1e-11);
+  EXPECT_NEAR(a.checked_fraction, b.checked_fraction, 1e-10);
+  EXPECT_EQ(a.segment_count, b.segment_count);
+  const auto refuses = [](const Result& r, int status) {
+    LUMICE_AnalyzeFluxContour v{};
+    EXPECT_EQ(LUMICE_AnalyzeGetFluxContour(r.get(), &v), LUMICE_OK);
+    EXPECT_EQ(v.status, status);
+    EXPECT_EQ(v.segment_count, 0);
+    EXPECT_EQ(v.segments, nullptr);
+  };
+  refuses(EstimatePower(path, 20, 0, 0), LUMICE_FLUX_PINNED);
+  refuses(EstimatePower(MakePath({ 1, 2 }), 20, 0, 12), LUMICE_FLUX_POINT);
+  refuses(EstimatePower(MakePath({ 3, 3 }), 20, 0, 12), LUMICE_FLUX_NO_POWER);
+  LUMICE_AnalyzeControl* control = nullptr;
+  ASSERT_EQ(LUMICE_AnalyzeControlCreate(&control), LUMICE_OK);
+  LUMICE_AnalyzeControlCancel(control);
+  refuses(EstimatePower(path, 20, 0, 1, 1, control), LUMICE_FLUX_CANCELLED);
+  LUMICE_AnalyzeControlDestroy(&control);
+  auto density = MakeDensity();
+  const LUMICE_AnalyzeFluxMember invalid{ path.get(), 0 };
+  LUMICE_AnalyzeResult* raw = nullptr;
+  EXPECT_EQ(LUMICE_AnalyzePathFluxControlled(&invalid, 1, density.get(), Sun().data(), 4096, 0, nullptr, &raw),
+            LUMICE_ERR_INVALID_VALUE);
+  EXPECT_EQ(raw, nullptr);
 }
 
 TEST(AnalyzeCapi, LifecycleAndErrorContracts) {
@@ -1289,6 +1383,47 @@ LUMICE_AnalyzeManifold BoundaryManifold(int family = 2, double roll = 0) {
   LUMICE_AnalyzeManifold m{};
   EXPECT_EQ(LUMICE_AnalyzeManifoldFamily(family, roll, &m), LUMICE_OK);
   return m;
+}
+
+TEST(AnalyzeCapi, GrazingContoursAreOptInOwnedAndCancellable) {
+  EXPECT_GE(LUMICE_API_VERSION, 506);
+  auto path = MakePath({ 3, 5 });
+  const auto m = BoundaryManifold();
+  const auto sun = Sun(20);
+  LUMICE_AnalyzeResult* raw = nullptr;
+  LUMICE_AnalyzeControl* control = nullptr;
+  ASSERT_EQ(LUMICE_AnalyzeControlCreate(&control), LUMICE_OK);
+  LUMICE_AnalyzeControlCancel(control);
+  const auto stopped =
+      LUMICE_AnalyzeTraceGrazingBoundariesControlled(path.get(), sun.data(), &m, nullptr, control, &raw);
+  LUMICE_AnalyzeControlDestroy(&control);
+  ASSERT_EQ(stopped, LUMICE_OK);
+  LUMICE_AnalyzeBoundaryTrace info{};
+  ASSERT_EQ(LUMICE_AnalyzeGetBoundaryTrace(raw, &info), LUMICE_OK);
+  EXPECT_EQ(info.status, LUMICE_ANALYZE_BOUNDARY_CANCELLED);
+  LUMICE_AnalyzeResultDestroy(&raw);
+
+  ASSERT_EQ(LUMICE_AnalyzeTraceGrazingBoundariesControlled(path.get(), sun.data(), &m, nullptr, nullptr, &raw),
+            LUMICE_OK);
+  Result result(raw);
+  path.reset();
+  ASSERT_EQ(LUMICE_AnalyzeGetBoundaryTrace(result.get(), &info), LUMICE_OK);
+  EXPECT_EQ(info.status, LUMICE_ANALYZE_BOUNDARY_SAMPLED);
+  EXPECT_EQ(info.coverage.corridor_evaluations, 0);
+  bool entry = false, exit = false;
+  for (int i = 0; i < info.piece_count; ++i) {
+    LUMICE_AnalyzeBoundaryArc arc{};
+    EXPECT_EQ(LUMICE_AnalyzeGetBoundaryArc(result.get(), i, &arc), LUMICE_OK);
+    entry |= arc.kind == LUMICE_ANALYZE_ENTRY_GRAZING && arc.face == 3 && arc.step == 0;
+    exit |= arc.kind == LUMICE_ANALYZE_EXIT_GRAZING && arc.face == 5 && arc.step == 1;
+    EXPECT_GE(arc.node_count, 2);
+    if (arc.node_count > 0) {
+      EXPECT_FALSE(arc.nodes[0].regular);
+      EXPECT_TRUE(std::isnan(arc.nodes[0].corridor_margin));
+    }
+  }
+  EXPECT_TRUE(entry);
+  EXPECT_TRUE(exit);
 }
 
 TEST(AnalyzeCapi, BoundaryColumnSignedJacobianTirPhysicsAndActualRays) {

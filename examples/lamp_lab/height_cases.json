@@ -1,0 +1,100 @@
+[
+  {
+    "path": "3-1-5-8-2",
+    "height": 1,
+    "z": 0.855,
+    "t": 0.51,
+    "n": 1.31,
+    "plot_H_max": 2
+  },
+  {
+    "path": "4-1-2",
+    "height": 1,
+    "z": 0.995,
+    "t": 0.03,
+    "n": 1.31,
+    "plot_H_max": 2
+  },
+  {
+    "path": "13-5-2",
+    "height": 0.45,
+    "face_distance": [
+      1,
+      1.1,
+      0.88,
+      1,
+      1.05,
+      0.96
+    ],
+    "pyramid": {
+      "upper_h": 0.55,
+      "lower_h": 0.45,
+      "upper_wedge_angle": 28,
+      "lower_wedge_angle": 33
+    },
+    "z": -0.56,
+    "t": 0.64,
+    "n": 1.31,
+    "plot_H_max": 2
+  },
+  {
+    "path": "13-25",
+    "height": 0.45,
+    "face_distance": [
+      1,
+      1.1,
+      0.88,
+      1,
+      1.05,
+      0.96
+    ],
+    "pyramid": {
+      "upper_h": 0.55,
+      "lower_h": 0.45,
+      "upper_wedge_angle": 28,
+      "lower_wedge_angle": 33
+    },
+    "z": -0.8,
+    "t": 0.32,
+    "n": 1.31,
+    "plot_H_max": 2
+  },
+  {
+    "path": "13-2-16",
+    "height": 0.45,
+    "face_distance": [
+      1,
+      1.1,
+      0.88,
+      1,
+      1.05,
+      0.96
+    ],
+    "pyramid": {
+      "upper_h": 0.55,
+      "lower_h": 0.45,
+      "upper_wedge_angle": 28,
+      "lower_wedge_angle": 33
+    },
+    "z": -0.88,
+    "t": -0.08,
+    "n": 1.31,
+    "plot_H_max": 2
+  },
+  {
+    "path": "3-5-1-8",
+    "height": 1,
+    "z": 0.55092567,
+    "t": 0.82965642,
+    "n": 1.31,
+    "plot_H_max": 2.0
+  },
+  {
+    "path": "3-4-5-1",
+    "height": 1,
+    "z": 0.84801632,
+    "t": 0.52845788,
+    "n": 1.31,
+    "plot_H_max": 2.0
+  }
+]

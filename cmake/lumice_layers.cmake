@@ -125,6 +125,8 @@ set(LUMICE_LAYER_analytic_FILES
   analytic/axis_pose_density.hpp
   analytic/band_sum.cpp
   analytic/band_sum.hpp
+  analytic/path_flux.cpp
+  analytic/path_flux.hpp
   analytic/capi_zero_pad.hpp
   analytic/caustic_2d_continuation.cpp
   analytic/caustic_continuation.hpp
@@ -266,6 +268,9 @@ set(LUMICE_LAYER_sim_FILES
   core/device_filter_desc.hpp
   core/divergent_sampler.cpp
   core/divergent_sampler.hpp
+  core/lamp_aperture.cpp
+  core/lamp_aperture.hpp
+  core/lamp_aperture_shared.hpp
   core/lamp_path_plan.cpp
   core/lamp_path_plan.hpp
   core/ev_anchor.hpp

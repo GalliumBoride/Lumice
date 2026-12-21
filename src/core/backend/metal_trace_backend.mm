@@ -3694,6 +3694,7 @@ LayerHandlePtr MetalTraceBackend::TraceLayer(const RootRaySource& roots) {
             const char* reason = MakeLampPlan(setting.crystal_.param_, impl_->current_crystal, filters[slot],
                                               impl_->wl_pool_host_, crystal_cnt, use_host,
                                               dispatch.plan);
+            dispatch.plan.integrate_entry = impl_->spec.scene->light_source_.lamp_->integrate_entry_;
             // A missing plan can also mean a filtered fallback. Only unfiltered
             // populations with a non-replicated spectrum join directed sampling
             // for the wavelength draw. Incidence still depends on the plan alone.

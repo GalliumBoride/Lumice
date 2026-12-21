@@ -8,6 +8,8 @@
 #include "analytic/entry_measure.hpp"
 #include "core/backend/wl_pool.hpp"
 #include "core/filter_spec.hpp"
+#include "core/lamp_aperture.hpp"
+#include "core/lamp_aperture_shared.hpp"
 #include "core/lamp_path_plan.hpp"
 #include "core/optics.hpp"
 #include "core/shared/filter_shared.h"
@@ -147,7 +149,7 @@ void CheckSupport(const Scene& s, const dv::LampPath& path, float n) {
   const double nx = kHexFaceCos[entry], ny = kHexFaceSin[entry];
   ASSERT_FLOAT_EQ(path.nx, static_cast<float>(nx));
   ASSERT_FLOAT_EQ(path.ny, static_cast<float>(ny));
-  int directions = 0, points = 0;
+  int directions = 0, points = 0, integrated = 0;
   // Coarse air disk plus both signs of the rare side-to-basal band. Neither
   // grid is derived from the proposal, so shrinking it cannot hide the loss.
   for (int grid = 0; grid < (len == 5 ? 2 : 1); ++grid) {
@@ -170,6 +172,21 @@ void CheckSupport(const Scene& s, const dv::LampPath& path, float n) {
           }
         }
         const auto yr = dv::LampYRange(path, n, z, t);
+        if (covered && yr.hi > yr.lo) {
+          const auto measure = corridor.Evaluate(u, n);
+          dv::LampVertex point{};
+          const float area = dv::LampEntryArea(path, 1, n, z, t, point);
+          if (area > 0 && measure.value > 0) {
+            // Independent double-precision polygon walk in the plane normal
+            // to the incident ray. Its area includes the entry cosine.
+            ++integrated;
+            EXPECT_NEAR(area * -x, measure.value, 2e-6);
+            float dir[] = { float(u[0]), float(u[1]), z };
+            float p[] = { float(dv::kLampApothem * nx - point.y * ny), float(dv::kLampApothem * ny + point.y * nx),
+                          z < 0 ? -point.h : point.h };
+            EXPECT_TRUE(Follows(s.crystal, path.polygons, n, dir, p));
+          }
+        }
         // Probe outside each proposed edge as well as across the full face.
         for (float y :
              { -.245f, -.225f, -.145f, -.041f, .041f, .145f, .225f, .245f, yr.lo - .00005f, yr.hi + .00005f }) {
@@ -193,6 +210,7 @@ void CheckSupport(const Scene& s, const dv::LampPath& path, float n) {
   }
   EXPECT_GT(directions, 0);
   EXPECT_GT(points, 0);
+  EXPECT_GT(integrated, 0);
 }
 
 TEST(LampPathPlan, ProposalContainsIndependentCorridorAndCpuHits) {
@@ -211,6 +229,231 @@ TEST(LampPathPlan, ProposalContainsIndependentCorridorAndCpuHits) {
       }
     }
   }
+}
+
+void CheckIntegratedEntry(const Scene& s, const dv::LampPath& path, float n) {
+  analytic::CrystalShape shape;
+  shape.height = 1;
+  std::fill_n(shape.face_distance, 6, 1.0);
+  analytic::FaceNormalTable normals;
+  analytic::FacePolygonTable polygons;
+  ASSERT_EQ(analytic::BuildFaceNormals(shape, &normals, &polygons), analytic::Status::kOk);
+  std::vector<int> faces;
+  for (auto word = path.polygons; word; word >>= 4) {
+    faces.push_back(s.crystal.GetFn((word & 15u) - 1));
+  }
+  const int count = static_cast<int>(faces.size());
+  int slots[dv::kLampMaxHits];
+  ASSERT_EQ(analytic::ResolveFaceSequence(normals, faces.data(), count, slots), analytic::Status::kOk);
+  analytic::Corridor corridor(normals, polygons, slots, count);
+  const double nx = kHexFaceCos[faces.front() - 3], ny = kHexFaceSin[faces.front() - 3];
+  const auto zr = dv::LampZRange(path, n);
+  int hits = 0;
+  for (int i = 0; i < 48; ++i) {
+    const float z = (zr.lo + (zr.hi - zr.lo) * (i + .5f) / 48) * (path.z_sign < 0 ? -1.f : 1.f);
+    const auto tr = dv::LampTRange(path, n, z);
+    if (tr.hi <= tr.lo) {
+      continue;
+    }
+    for (int j = 0; j < 48; ++j) {
+      const float t = tr.lo + (tr.hi - tr.lo) * (j + .5f) / 48;
+      const double x = -std::sqrt(1. - double(z) * z - double(t) * t);
+      const double u[] = { x * nx - t * ny, x * ny + t * nx, z };
+      const auto measure = corridor.Evaluate(u, n);
+      dv::LampVertex point{};
+      const float area = dv::LampEntryArea(path, 1, n, z, t, point);
+      if (area <= 0) {
+        continue;  // The sampler explicitly falls back to point sampling here.
+      }
+      float dir[] = { float(u[0]), float(u[1]), z };
+      float p[] = { float(dv::kLampApothem * nx - point.y * ny), float(dv::kLampApothem * ny + point.y * nx),
+                    z < 0 ? -point.h : point.h };
+      if (measure.status == analytic::EntryMeasureStatus::kExitCriticalAngle) {
+        // A finite entrance polygon is possible even when the last face totally reflects.
+        EXPECT_FALSE(Follows(s.crystal, path.polygons, n, dir, p));
+        EXPECT_EQ(measure.value, 0);
+        continue;
+      }
+      EXPECT_NEAR(area * -x, measure.value, 2e-6);
+      if (measure.value < 2e-6) {
+        continue;
+      }
+      ++hits;
+      EXPECT_TRUE(Follows(s.crystal, path.polygons, n, dir, p));
+    }
+  }
+  EXPECT_GT(hits, 0);
+}
+
+TEST(LampPathPlan, IntegratedEntryMatchesFiniteFacesForBasalAndSideExits) {
+  for (const auto& path : std::vector<std::vector<IdType>>{ { 3, 5, 1, 8 }, { 4, 1, 2 }, { 3, 4, 5, 1 } }) {
+    Scene s(path);
+    if (const auto* error = s.Build()) {
+      ADD_FAILURE() << error;
+      continue;
+    }
+    EXPECT_GT(s.plan.count, 0u);
+    for (uint32_t i = 0; i < s.plan.count; ++i) {
+      SCOPED_TRACE(s.plan.paths[i].polygons);
+      for (float wl : { 410.f, 710.f }) {
+        CheckIntegratedEntry(s, s.plan.paths[i], s.crystal.GetRefractiveIndex(wl));
+      }
+    }
+  }
+}
+
+TEST(LampPathPlan, WideCompactFacesRoundTripThroughCudaEntryBuffer) {
+  EXPECT_EQ(lamp_clip::First(0u), 0xffffffffu);
+  EXPECT_EQ(lamp_clip::Pack(0), 0u);
+  for (unsigned first = 1; first <= 20; ++first) {
+    for (unsigned len = 2; len <= 7; ++len) {
+      uint64_t path = first;
+      for (unsigned i = 1; i < len; ++i) {
+        path |= uint64_t(20) << (8 * i);
+      }
+      uint32_t value = lamp_clip::Pack(path);
+      for (unsigned i = 0; i < len; ++i) {
+        EXPECT_EQ(lamp_clip::First(value), i ? 19u : first - 1);
+        value = lamp_clip::Rest(value);
+      }
+      EXPECT_EQ(lamp_clip::First(value), 0xffffffffu);
+    }
+  }
+  // Regular plans retain one nibble per compact face.
+  for (auto regular = 0x0828513u; regular; regular >>= 4) {
+    EXPECT_EQ(lamp_clip::First(regular), dv::LampEntryPolygon(regular));
+    EXPECT_EQ(lamp_clip::Rest(regular), regular >> 4);
+  }
+}
+
+TEST(LampPathPlan, ProposalTicketsArePositiveAndNormalize) {
+  Scene scene({ 3, 1, 5, 8, 2 });
+  ASSERT_EQ(scene.Build(), nullptr);
+  const auto guide = MakeLampGuide(scene.crystal, scene.plan, 1.31f);
+  EXPECT_EQ(guide.cdf[0], 0u);
+  EXPECT_EQ(guide.cdf[dv::kLampCells], lm_pcg::kUniformCount);
+  uint32_t smallest = lm_pcg::kUniformCount, largest = 0;
+  for (uint32_t j = 0; j < dv::kLampCells; ++j) {
+    const auto width = guide.cdf[j + 1] - guide.cdf[j];
+    smallest = std::min(smallest, width);
+    largest = std::max(largest, width);
+  }
+  EXPECT_GE(smallest, lm_pcg::kUniformCount / (32 * dv::kLampCells) - 1);
+  EXPECT_GT(largest, 2 * smallest);
+  // Integrate the proposal correction alone, including cells with zero flux.
+  double total = 0;
+  for (unsigned j = 0; j < 65536; ++j) {
+    lm_pcg::PcgStream rng{ 175u, j, 0 };
+    auto draw = dv::DrawLampCell(guide, rng);
+    EXPECT_GT(draw.u, 0);
+    EXPECT_LT(draw.u, 1);
+    EXPECT_GT(draw.v, 0);
+    EXPECT_LT(draw.v, 1);
+    total += draw.inverse_pdf;
+  }
+  EXPECT_NEAR(total / 65536, 1.0, 0.04);
+}
+
+TEST(LampPathPlan, HeightWitnessWarpsOnlyTheProposalAndKeepsItsFullSupport) {
+  Scene scene({ 3, 1, 5, 8, 2 });
+  scene.filter.symmetry_ = 0;
+  ASSERT_EQ(scene.Build(), nullptr);
+  const auto guide = MakeLampGuide(scene.crystal, scene.plan, 1.31f, { { 0.855f, 0.51f } });
+  EXPECT_EQ(guide.cdf[0], 0u);
+  EXPECT_EQ(guide.cdf[dv::kLampCells], lm_pcg::kUniformCount);
+  EXPECT_NE(guide.u_edges[8], 0.25f);
+  for (const auto* edges : { guide.u_edges, guide.v_edges }) {
+    EXPECT_EQ(edges[0], 0.f);
+    EXPECT_EQ(edges[dv::kLampGrid], 1.f);
+    for (unsigned i = 0; i < dv::kLampGrid; ++i) {
+      EXPECT_GE(edges[i + 1] - edges[i], 1.f / 512);
+    }
+  }
+  for (unsigned k = 0; k < dv::kLampCells; ++k) {
+    ASSERT_GT(guide.cdf[k + 1], guide.cdf[k]);
+  }
+  double total = 0;
+  for (unsigned k = 0; k < 131072; ++k) {
+    lm_pcg::PcgStream rng{ 783u, k, 0 };
+    const auto draw = dv::DrawLampCell(guide, rng);
+    auto bin = [](const auto* edges, float x) {
+      return std::upper_bound(edges, edges + dv::kLampGrid + 1, x) - edges - 1;
+    };
+    const auto i = bin(guide.u_edges, draw.u), j = bin(guide.v_edges, draw.v);
+    ASSERT_TRUE(i >= 0 && i < dv::kLampGrid && j >= 0 && j < dv::kLampGrid);
+    const auto cell = i * dv::kLampGrid + j;
+    const auto area = (guide.u_edges[i + 1] - guide.u_edges[i]) * (guide.v_edges[j + 1] - guide.v_edges[j]);
+    EXPECT_FLOAT_EQ(draw.inverse_pdf, area * lm_pcg::kUniformCount / (guide.cdf[cell + 1] - guide.cdf[cell]));
+    total += draw.inverse_pdf;
+  }
+  EXPECT_NEAR(total / 131072, 1., 0.05);
+}
+
+TEST(LampPathPlan, ParallelStripMatchesConvexIntegrationForBothHandednesses) {
+  Scene scene({ 3, 1, 5, 8, 2 });
+  ASSERT_EQ(scene.Build(), nullptr);
+  for (uint32_t j = 0; j < scene.plan.count; ++j) {
+    const auto path = scene.plan.paths[j];
+    EXPECT_TRUE(path.recipe == 2 || path.recipe == 3);
+    const float z = path.z_sign * 0.855f, t = path.recipe == 2 ? 0.51f : -0.51f;
+    auto other = path;
+    other.recipe = 0;
+    for (float height : { 0.9f, 1.f, 1.25f, 1.5f, 1.72f }) {
+      dv::LampVertex point{}, reference{};
+      const float fast = dv::LampStripArea(path, height, 1.31f, z, t, point);
+      EXPECT_GT(fast, 0);
+      EXPECT_NEAR(fast, dv::LampEntryArea(other, height, 1.31f, z, t, reference), 3e-7);
+      if (height == 1.f) {
+        EXPECT_NEAR(fast, 0.002740870808, 2e-7);
+      }
+    }
+  }
+}
+
+void CheckPyramidAperture(const std::vector<IdType>& literal, double z, double t) {
+  const float dist[] = { 1.f, 1.1f, .88f, 1.f, 1.05f, .96f };
+  Scene scene(literal);
+  scene.filter.symmetry_ = sym::kSymNone;
+  scene.crystal = Crystal::CreatePyramid(28.f, 33.f, .55f, .45f, .45f, dist);
+  const auto plan = MakeLampAperture(scene.crystal, scene.Descriptor(), 1.31f, true);
+  ASSERT_NE(plan, nullptr);
+  EXPECT_EQ(LampMemberCount(*plan), 1u);
+  const auto sample = EvaluateAperture(*plan, 0, 1.31, z, t);
+  EXPECT_GT(sample.area, 0);
+  EXPECT_GT(sample.transmission, 0);
+  auto word = sample.literal;
+  for (auto fn : literal) {
+    const auto poly = static_cast<IdType>((word & 255u) - 1u);
+    EXPECT_EQ(scene.crystal.GetFn(poly), fn);
+    word >>= 8;
+  }
+  EXPECT_EQ(word, 0u);
+  analytic::CrystalShape shape{};
+  shape.kind = analytic::CrystalShapeKind::kPyramid;
+  shape.height = .45f;
+  shape.upper_h = .55f;
+  shape.lower_h = .45f;
+  shape.upper_wedge_deg = 28;
+  shape.lower_wedge_deg = 33;
+  std::copy_n(dist, 6, shape.face_distance);
+  analytic::FaceNormalTable normals;
+  analytic::FacePolygonTable polygons;
+  ASSERT_EQ(analytic::BuildFaceNormals(shape, &normals, &polygons), analytic::Status::kOk);
+  std::vector<int> faces(literal.begin(), literal.end());
+  int slots[dv::kLampMaxHits];
+  const auto count = static_cast<int>(faces.size());
+  ASSERT_EQ(analytic::ResolveFaceSequence(normals, faces.data(), count, slots), analytic::Status::kOk);
+  analytic::Corridor corridor(normals, polygons, slots, count);
+  const double u[] = { sample.direction[0], sample.direction[1], sample.direction[2] };
+  const auto measure = corridor.Evaluate(u, 1.31);
+  EXPECT_EQ(measure.status, analytic::EntryMeasureStatus::kOk);
+  EXPECT_NEAR(sample.area * std::sqrt(1 - z * z - t * t), measure.value, 2e-6);
+}
+
+TEST(LampPathPlan, PyramidUsesActualTruncationsAndWideFaceIds) {
+  CheckPyramidAperture({ 13, 25 }, -.8, .32);
+  CheckPyramidAperture({ 13, 5, 2 }, -.56, .64);
+  CheckPyramidAperture({ 13, 2, 16 }, -.88, -.08);
 }
 
 TEST(LampPathPlan, WavelengthTicketsRecoverUniformPool) {
@@ -311,10 +554,11 @@ TEST(LampPathPlan, HeightUsesMixtureDensityAndKeepsFullSupport) {
 // density. Undo A_proj/(S/2) to recover the old uniform-sphere hit probability.
 // Reproduce the 32^3 midpoint count with test/support/lamp_31582_oracle.py.
 // This is a geometry count before Fresnel attenuation.
-void CheckGeometricMeasure(bool guide_height) {
+void CheckGeometricMeasure(bool guide_height, bool integrate = false) {
   Scene s({ 3, 1, 5, 8, 2 });
   ASSERT_EQ(s.Build(), nullptr);
   constexpr uint32_t kDraws = 131072;
+  s.plan.integrate_entry = integrate;
   double sum = 0;
   for (uint32_t i = 0; i < kDraws; ++i) {
     lm_pcg::PcgStream rng{ 1387, i, 0 };
@@ -355,6 +599,8 @@ void CheckGeometricMeasure(bool guide_height) {
 TEST(LampPathPlan, DrawRecoversOrdinaryGeometricMeasure) {
   CheckGeometricMeasure(false);
   CheckGeometricMeasure(true);
+  CheckGeometricMeasure(false, true);
+  CheckGeometricMeasure(true, true);
 }
 
 TEST(LampPathPlan, UnsupportedDispatchClearsPreviousLiteralSet) {

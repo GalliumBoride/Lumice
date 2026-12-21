@@ -151,10 +151,18 @@ inline bool operator==(const LampBeam& a, const LampBeam& b) {
   return a.half_angle_ == b.half_angle_ && a.tilt_ == b.tilt_ && a.azimuth_ == b.azimuth_;
 }
 
+inline bool operator==(const LampFootprint& a, const LampFootprint& b) {
+  return a.x_min == b.x_min && a.x_max == b.x_max && a.y_min == b.y_min && a.y_max == b.y_max;
+}
+inline bool operator==(const LampSnow& a, const LampSnow& b) {
+  return a.patch == b.patch && a.z == b.z && a.albedo == b.albedo;
+}
 inline bool operator==(const LampParam& a, const LampParam& b) {
   return a.altitude_ == b.altitude_ && a.azimuth_ == b.azimuth_ && a.distance_ == b.distance_ &&
          a.radius_ == b.radius_ && a.range_ == b.range_ && a.z_min_ == b.z_min_ && a.z_max_ == b.z_max_ &&
-         a.extinction_ == b.extinction_ && a.beam_ == b.beam_;
+         a.extinction_ == b.extinction_ && a.beam_ == b.beam_ && a.footprint_ == b.footprint_ && a.snow_ == b.snow_ &&
+         a.integrate_entry_ == b.integrate_entry_ && a.guide_direction_ == b.guide_direction_ &&
+         a.direction_seeds_ == b.direction_seeds_;
 }
 
 inline bool operator==(const LightSourceConfig& a, const LightSourceConfig& b) {

@@ -75,6 +75,8 @@
 #include "config/sim_data.hpp"
 #include "core/crystal.hpp"
 #include "core/divergent_sampler.hpp"
+#include "core/lamp_aperture.hpp"
+#include "core/lamp_aperture_shared.hpp"
 #include "core/lamp_path_plan.hpp"
 #include "core/device_filter_desc.hpp"
 #include "core/exit_seam.hpp"
@@ -1009,11 +1011,11 @@ __global__ void trace_single_ms_kernel(const float* __restrict__ d_dirs,        
   // Mirrors the CPU/Metal Propagate which uses `to_face_` as the from_face
   // guard for the first iteration.
   // Only a directed dispatch receives a packed literal. The entry
-  // interaction below consumes its low nibble. Empty proposals have zero
+  // interaction below consumes its first digit. Empty proposals have zero
   // weight and decode to the invalid polygon sentinel.
   const uint32_t entry = d_from_poly[tid];
-  uint32_t from_poly = directed ? divergent::LampEntryPolygon(entry) : entry;
-  uint32_t remaining = entry >> 4;
+  uint32_t from_poly = directed ? lamp_clip::First(entry) : entry;
+  uint32_t remaining = lamp_clip::Rest(entry);
 
   // Per-ray crystal->world rotation (row-major). frame invariant 6.
   const float* rot = d_rot_c2w + static_cast<size_t>(tid) * 9u;
@@ -1270,10 +1272,10 @@ __global__ void trace_single_ms_kernel(const float* __restrict__ d_dirs,        
     // The orbit filter alone would credit a different member reached
     // from an overlapping proposal. Require the chosen literal as well.
     if (directed) {
-      if (hit_poly != divergent::LampEntryPolygon(remaining)) {
+      if (hit_poly != lamp_clip::First(remaining)) {
         break;
       }
-      remaining >>= 4;
+      remaining = lamp_clip::Rest(remaining);
     }
 
     // Advance origin to hit point.
@@ -1710,7 +1712,9 @@ __global__ void transit_multi_ms_kernel(
 // One per backend, uploaded only when a directed plan is refreshed.
 // Keep the CDF and the geometry validated against its pool together.
 struct CudaLampPlan {
+  const LampAperture* aperture;
   divergent::LampPlan paths;
+  divergent::LampGuide guide;
   uint32_t cdf[kWlPoolSizeMax + 1];
 };
 static_assert(kWlPoolSizeMax <= lm_pcg::kUniformCount / 16);
@@ -1727,7 +1731,7 @@ static_assert(kWlPoolSizeMax <= lm_pcg::kUniformCount / 16);
 // GPU backends cannot drift on the PCG hash or the sample logic. The transit
 // kernel above is the per-layer sibling (incident dir from the continuation
 // buffer instead of the sun; weight carried instead of pool-sampled).
-template <bool Directed>
+template <bool Directed, bool Convex = false>
 __global__ void gen_root_kernel(float* __restrict__ d_root_d,           // 3 × n_rays (crystal-local)
                                 float* __restrict__ d_root_p,           // 3 × n_rays (crystal-local entry point)
                                 float* __restrict__ d_root_w,           // n_rays (spd weight)
@@ -1850,7 +1854,15 @@ __global__ void gen_root_kernel(float* __restrict__ d_root_d,           // 3 × 
     const auto& wl = d_wl_pool[wl_idx];
     uint32_t literal = 0;
     float dir[3] = {}, point[3] = {};
-    const float factor = divergent::SampleLampPath(lamp_plan->paths, wl.n_idx, stream, dir, point, literal, true);
+    float factor;
+    if constexpr (Convex) {
+      uint64_t bytes = 0;
+      factor = lamp_clip::Sample(*lamp_plan->aperture, wl.n_idx, stream, dir, point, bytes);
+      literal = lamp_clip::Pack(bytes);
+    } else {
+      factor = divergent::SampleLampPath(lamp_plan->paths, wl.n_idx, stream, dir, point, literal, true,
+                                         lamp_plan->guide.cdf[divergent::kLampCells] ? &lamp_plan->guide : nullptr);
+    }
     for (uint32_t k = 0; k < 3; ++k) {
       d_root_d[3u * tid + k] = dir[k];
       d_root_p[3u * tid + k] = point[k];
@@ -2420,6 +2432,8 @@ struct CudaTraceBackend::Impl {
   std::vector<WlEntry> wl_pool_host_;
   DeviceFilterDesc first_filter_{};
   CudaLampPlan* d_lamp_plan_ = nullptr;
+  LampAperture* d_lamp_aperture_ = nullptr;
+  bool lamp_convex_ = false;
   bool lamp_directed_ = false;
   bool packed_roots_ = false;  // Last dispatch only, for entry-point readback.
   WlEntry* d_wl_pool_ = nullptr;  // Capacity for any pool size across session refreshes.
@@ -2811,6 +2825,8 @@ void CudaTraceBackend::Impl::Reset(bool keep_persistent_buffers) {
     // increment 4: filter descriptors + wl pool persist across the keep path;
     // free + invalidate them only here on full teardown (d_wl_pool_ freed below).
     cudaFree(d_lamp_plan_); d_lamp_plan_ = nullptr;
+    cudaFree(d_lamp_aperture_); d_lamp_aperture_ = nullptr;
+    lamp_convex_ = false;
     lamp_directed_ = false;
     packed_roots_ = false;
     cudaFree(d_filter_desc_);      d_filter_desc_ = nullptr;
@@ -4486,13 +4502,34 @@ void CudaTraceBackend::BeginSession(const SessionSpec& spec) {
     // can change while the scene and its filter descriptors stay cached.
     if (refresh_plan) {
       impl_->lamp_directed_ = false;
+      impl_->lamp_convex_ = false;
       if (spec.scene->light_source_.lamp_) {
         CudaLampPlan plan{};
         const char* reason = MakeLampPlan(ms_setting.crystal_.param_, crystal_for_geom, impl_->first_filter_,
                                           impl_->wl_pool_host_, spec.scene->ms_[0].setting_.size(), false, plan.paths);
-        if (reason) {
+        const auto& lamp = *spec.scene->light_source_.lamp_;
+        plan.paths.integrate_entry = lamp.integrate_entry_;
+        // A deterministic, single-population plan uses the exact same
+        // compact polygon order as the trace pool at shape slot zero.
+        std::shared_ptr<const LampAperture> aperture;
+        if (reason && lamp.integrate_entry_ && IsDeterministic(ms_setting.crystal_.param_) &&
+            spec.scene->ms_[0].setting_.size() == 1 && spec.scene->ActiveLayerCount() == 1) {
+          aperture = MakeLampAperture(crystal_for_geom, impl_->first_filter_, 1.31f, lamp.guide_direction_,
+                                       lamp.direction_seeds_);
+        }
+        if (reason && !aperture) {
           ILOG_VERBOSE(wl_logger, "CUDA lamp ordinary tracing: {}", reason);
         } else {
+          if (aperture) {
+            if (!impl_->d_lamp_aperture_) {
+              CheckCuda(cudaMalloc(&impl_->d_lamp_aperture_, sizeof(LampAperture)), "cudaMalloc lamp aperture");
+            }
+            CheckCuda(cudaMemcpy(impl_->d_lamp_aperture_, aperture.get(), sizeof(LampAperture),
+                                 cudaMemcpyHostToDevice), "cudaMemcpy lamp aperture");
+            plan.aperture = impl_->d_lamp_aperture_;
+          } else if (lamp.guide_direction_) {
+            plan.guide = MakeLampGuide(crystal_for_geom, plan.paths, 1.31f, lamp.direction_seeds_);
+          }
           const auto cdf = LampWavelengthCdf(impl_->wl_pool_host_, lm_pcg::kUniformCount);
           std::copy(cdf.begin(), cdf.end(), plan.cdf);
           if (!impl_->d_lamp_plan_) {
@@ -4501,7 +4538,13 @@ void CudaTraceBackend::BeginSession(const SessionSpec& spec) {
           CheckCuda(cudaMemcpy(impl_->d_lamp_plan_, &plan, sizeof(plan), cudaMemcpyHostToDevice),
                     "cudaMemcpy lamp plan");
           impl_->lamp_directed_ = true;
-          ILOG_VERBOSE(wl_logger, "CUDA lamp paths={}", plan.paths.count);
+          impl_->lamp_convex_ = static_cast<bool>(aperture);
+          if (aperture) {
+            ILOG_VERBOSE(wl_logger, "CUDA lamp paths={} convex direction_guide={}", LampMemberCount(*aperture),
+                         lamp.guide_direction_);
+          } else {
+            ILOG_VERBOSE(wl_logger, "CUDA lamp paths={} direction_guide={}", plan.paths.count, lamp.guide_direction_);
+          }
         }
       }
     }
@@ -4931,7 +4974,9 @@ LayerHandlePtr CudaTraceBackend::TraceLayer(const RootRaySource& roots) {
                               impl_->probe_stream_ == RngProbeStream::kGen)
                                  ? impl_->d_rng_probe_
                                  : nullptr;
-      const auto generate = directed ? gen_root_kernel<true> : gen_root_kernel<false>;
+      // Keep the large FP64 clipping workspace out of both other kernels.
+      const auto generate = !directed ? gen_root_kernel<false> :
+                            impl_->lamp_convex_ ? gen_root_kernel<true, true> : gen_root_kernel<true>;
       generate<<<grid, 256, 0, impl_->stream_>>>(impl_->d_dirs_, impl_->d_pos_, impl_->d_ws_, impl_->d_from_poly_,
                                      impl_->d_rot_c2w_, impl_->d_root_wl_idx_, geom_tri_vtx,
                                      geom_tri_norm, geom_tri_area, geom_tri_to_poly,
@@ -6228,7 +6273,7 @@ size_t CudaTraceBackendTestHooks::ReadbackRootEntryPoint(std::vector<float>& p_o
             "ReadbackRootEntryPoint D2H d_from_poly_");
   if (impl.packed_roots_) {
     for (auto& face : face_out) {
-      face = divergent::LampEntryPolygon(face);
+      face = lamp_clip::First(face);
     }
   }
   return count;

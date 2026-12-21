@@ -1340,6 +1340,71 @@ const char* BoundaryEndName(int end) {
   }
 }
 
+namespace {
+AnalyzeResult ReadBoundary(const InspectorInput& input, const LUMICE_AnalyzeManifold& manifold,
+                           const std::vector<int>& faces, QueryTicket* ticket, BoundaryTrace& trace,
+                           decltype(&LUMICE_AnalyzeTraceCorridorBoundariesControlled) query) {
+  trace.info.status = LUMICE_ANALYZE_BOUNDARY_INVALID;
+  Path path;
+  trace.error = MakePath(input, faces, input.refractive_index, path);
+  LUMICE_AnalyzeResult* raw = nullptr;
+  if (trace.error == LUMICE_OK) {
+    trace.error = query(path.get(), input.sun.data(), &manifold, nullptr, ticket ? ticket->Control() : nullptr, &raw);
+  }
+  auto source = TakeResult(raw);
+  if (trace.error == LUMICE_OK) {
+    trace.error = LUMICE_AnalyzeGetBoundaryTrace(source.get(), &trace.info);
+  }
+  return source;
+}
+}  // namespace
+
+GrazingOverlay QueryInspectorGrazing(const InspectorInput& input, const LUMICE_AnalyzeManifold& manifold,
+                                     const CurveSet& curves, QueryTicket* ticket) {
+  GrazingOverlay overlay;
+  for (int m = 0; m < static_cast<int>(curves.members.size()); ++m) {
+    const auto& member = curves.members[m];
+    if (member.fiber_info || member.faces.size() < 2) {
+      continue;
+    }
+    auto& trace = overlay.reports.emplace_back();
+    trace.member_index = m;
+    const auto source =
+        ReadBoundary(input, manifold, member.faces, ticket, trace, LUMICE_AnalyzeTraceGrazingBoundariesControlled);
+    std::vector<std::pair<LUMICE_AnalyzeBoundaryArc, size_t>> seams;
+    for (int p = 0; trace.error == LUMICE_OK && p < trace.info.piece_count; ++p) {
+      LUMICE_AnalyzeBoundaryArc arc{};
+      trace.error = LUMICE_AnalyzeGetBoundaryArc(source.get(), p, &arc);
+      if (trace.error != LUMICE_OK) {
+        break;
+      }
+      if (arc.kind == LUMICE_ANALYZE_INTERNAL_GRAZING) {
+        // Show every coincident step in one tooltip. Coincidence of the sky
+        // projection alone would lose distinct branches of the pose map.
+        const auto match = std::find_if(seams.begin(), seams.end(), [&](const auto& item) {
+          const auto& prev = item.first;
+          return prev.node_count == arc.node_count &&
+                 std::equal(arc.nodes, arc.nodes + arc.node_count, prev.nodes,
+                            [](const auto& a, const auto& b) { return a.q[0] == b.q[0] && a.q[1] == b.q[1]; });
+        });
+        if (match != seams.end()) {
+          overlay.lines[match->second].steps.push_back(arc.step);
+          continue;
+        }
+        seams.emplace_back(arc, overlay.lines.size());
+      }
+      GrazingLine line{ arc.kind, m, { arc.step }, {} };
+      line.sky.reserve(arc.node_count);
+      for (int i = 0; i < arc.node_count; ++i) {
+        line.sky.push_back(Point(arc.nodes[i].geometry.sky));
+      }
+      overlay.lines.push_back(std::move(line));
+    }
+    overlay.incomplete |= trace.error != LUMICE_OK || trace.info.status != LUMICE_ANALYZE_BOUNDARY_SAMPLED;
+  }
+  return overlay;
+}
+
 void QueryInspectorBoundaries(const InspectorInput& input, const LUMICE_AnalyzeManifold& manifold, CurveSet& curves,
                               QueryTicket* ticket) {
   curves.boundaries_attempted = true;
@@ -1355,18 +1420,8 @@ void QueryInspectorBoundaries(const InspectorInput& input, const LUMICE_AnalyzeM
     // coverage, rather than treating an unsearched member as an empty sample.
     BoundaryTrace trace;
     trace.member_index = m;
-    trace.info.status = LUMICE_ANALYZE_BOUNDARY_INVALID;
-    Path path;
-    trace.error = MakePath(input, curves.members[m].faces, input.refractive_index, path);
-    LUMICE_AnalyzeResult* raw = nullptr;
-    if (trace.error == LUMICE_OK) {
-      trace.error = LUMICE_AnalyzeTraceCorridorBoundariesControlled(path.get(), input.sun.data(), &manifold, nullptr,
-                                                                    ticket ? ticket->Control() : nullptr, &raw);
-    }
-    auto source = TakeResult(raw);
-    if (trace.error == LUMICE_OK) {
-      trace.error = LUMICE_AnalyzeGetBoundaryTrace(source.get(), &trace.info);
-    }
+    const auto source = ReadBoundary(input, manifold, curves.members[m].faces, ticket, trace,
+                                     LUMICE_AnalyzeTraceCorridorBoundariesControlled);
     for (int p = 0; trace.error == LUMICE_OK && p < trace.info.piece_count; ++p) {
       auto piece = std::make_shared<BoundaryPiece>();
       piece->source = source;

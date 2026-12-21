@@ -2,6 +2,25 @@
 #include "gui/views/inspector_drawing.hpp"
 
 namespace lumice::gui::views {
+std::array<comp::Command, 3> GrazingCommands(const InspectorFrame& frame, bool active) {
+  std::array<comp::Command, 3> commands{};
+  const bool available = active && frame.model.Curves().dimension == 2 && frame.input.faces.size() >= 2;
+  for (size_t i = 0; i < commands.size(); ++i) {
+    const auto& style = kGrazingStyles[i];
+    const bool enabled = available && (i != 2 || frame.input.faces.size() > 2);
+    commands[i] = { style.key,
+                    style.label,
+                    nullptr,
+                    enabled,
+                    available ? "This path has no internal reflection." :
+                                "Select a refracting path with two free axes, such as Column or Lowitz.",
+                    comp::Command::Role::kToggle,
+                    enabled && frame.display.grazing[i],
+                    style.description };
+  }
+  return commands;
+}
+
 void DrawInspectorStatus(const InspectorFrame& frame, comp::CanvasRect rect) {
   bool warning = false;
   const auto message = InspectorStatusText(frame, warning);

@@ -12,6 +12,40 @@ namespace vm = lumice::presenter;
 namespace fixture = lumice::test;
 using Kind = gui::InspectorEdit::Kind;
 
+TEST(InspectorRuntimeChain, GrazingQueriesAreLazyCachedAndDoNotMoveTheCursor) {
+  auto input = fixture::InspectorPrism();
+  input.law.roll = { 1, 0, 360 };
+  input.ensemble.roll = { 1, 0, 360 };
+  gui::AnalyzeRuntime runtime;
+  runtime.SetInspectorOpen(false);
+  runtime.Open(input);
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  EXPECT_FALSE(runtime.Display().ShowGrazing());
+  EXPECT_FALSE(runtime.Snapshot().grazing);
+  ASSERT_TRUE(runtime.Model().Selection().arc);
+  const auto cursor = *runtime.Model().Selection().arc;
+  const auto count = runtime.Model().Curves().curves.size();
+  auto toggle = fixture::InspectorCommand(Kind::kGrazing, 0);
+  toggle.enabled = true;
+  runtime.Apply(toggle);
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  const auto overlay = runtime.Snapshot().grazing;
+  ASSERT_TRUE(overlay);
+  EXPECT_FALSE(overlay->incomplete);
+  EXPECT_FALSE(overlay->lines.empty());
+  EXPECT_EQ(runtime.Model().Curves().curves.size(), count);
+  ASSERT_TRUE(runtime.Model().Selection().arc);
+  EXPECT_EQ(runtime.Model().Selection().arc->curve, cursor.curve);
+  EXPECT_EQ(runtime.Model().Selection().arc->node, cursor.node);
+  toggle.index = 1;
+  runtime.Apply(toggle);
+  EXPECT_FALSE(runtime.Busy());
+  EXPECT_EQ(runtime.Snapshot().grazing, overlay);
+  runtime.Open(fixture::InspectorPrism());
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  EXPECT_FALSE(runtime.Snapshot().grazing);
+}
+
 TEST(InspectorRuntimeChain, TirPiecesKeepLiteralNativeProfilesRefusalsAndDisplayOnlyWalls) {
   auto input = fixture::InspectorPrism();
   input.faces = { 3, 5, 1, 7 };
@@ -696,6 +730,56 @@ TEST(InspectorRuntimeChain, SameEffectiveSkeletonOverrideSurvivesInFlightComplet
   const auto raster = runtime.Snapshot().raster.map.View();
   ASSERT_TRUE(raster);
   EXPECT_TRUE(raster->pinned);  // changing a reference manifold never unpins the true measure
+}
+
+TEST(InspectorRuntimeChain, FluxContourUsesActualTiltAndLeavesTheReferenceAlone) {
+  gui::AnalyzeRuntime runtime;
+  runtime.SetInspectorOpen(false);
+  auto input = fixture::InspectorPrism(true);
+  input.wavelength_indices.clear();
+  const auto run = [&](float spread) {
+    input.law.latitude = { LUMICE_DIST_GAUSS, 0, spread };
+    input.ensemble.zenith = { LUMICE_DIST_GAUSS, 90, spread };
+    runtime.Open(input);
+    return fixture::DrainInspector(runtime);
+  };
+  ASSERT_TRUE(run(1));
+  EXPECT_FALSE(runtime.Snapshot().raster.requested);
+  auto toggle = fixture::InspectorCommand(Kind::kFluxContour);
+  toggle.enabled = true;
+  runtime.Apply(toggle);
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  const auto narrow = runtime.Snapshot().flux;
+  ASSERT_TRUE(narrow) << runtime.BandSumStatus();
+  ASSERT_GT(narrow->view.segment_count, 0) << narrow->label;
+  const auto count = runtime.Model().Curves().curves.size();
+  ASSERT_TRUE(run(12));
+  const auto wide = runtime.Snapshot().flux;
+  ASSERT_TRUE(wide) << runtime.BandSumStatus();
+  ASSERT_GT(wide->view.segment_count, 0) << wide->label;
+  EXPECT_NE(narrow->view.threshold, wide->view.threshold);
+  EXPECT_NEAR(wide->view.checked_fraction, 0.90, 0.02);
+  EXPECT_EQ(runtime.Model().Curves().curves.size(), count);
+  for (int i = 0; i < wide->view.segment_count; ++i) {
+    const auto& segment = wide->view.segments[i];
+    EXPECT_GE(segment.a[2] * segment.b[2], 0);
+    EXPECT_NEAR(std::hypot(segment.a[0], segment.a[1], segment.a[2]), 1, 1e-12);
+  }
+  toggle.enabled = false;
+  runtime.Apply(toggle);
+  EXPECT_EQ(runtime.Snapshot().flux, wide);
+  // A vertical reference has only one free rotation. Its continuous
+  // distribution still has a two-dimensional power map.
+  input.law.latitude = { LUMICE_DIST_GAUSS, 90, 12 };
+  input.ensemble.zenith = { LUMICE_DIST_GAUSS, 0, 12 };
+  toggle.enabled = true;
+  runtime.Apply(toggle);
+  runtime.Open(input);
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  const auto plate = runtime.Snapshot().flux;
+  ASSERT_TRUE(plate) << runtime.BandSumStatus();
+  EXPECT_GT(plate->view.segment_count, 0) << plate->label;
+  EXPECT_NE(plate->view.threshold, wide->view.threshold);
 }
 
 TEST(InspectorRuntimeChain, ContinuousBandSumAndRankZeroRetainTheirPhysicalPayload) {

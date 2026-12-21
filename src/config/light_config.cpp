@@ -36,6 +36,15 @@ struct SpectrumToJson {
   }
 };
 
+static nlohmann::json WriteFootprint(const LampFootprint& f) {
+  return { { "x_min", f.x_min }, { "x_max", f.x_max }, { "y_min", f.y_min }, { "y_max", f.y_max } };
+}
+
+static LampFootprint ReadFootprint(const nlohmann::json& j) {
+  return { j.at("x_min").get<float>(), j.at("x_max").get<float>(), j.at("y_min").get<float>(),
+           j.at("y_max").get<float>() };
+}
+
 void to_json(nlohmann::json& j, const LightSourceConfig& l) {
   j = nlohmann::json::object();
   std::visit(SpectrumToJson{ j }, l.spectrum_);
@@ -51,6 +60,24 @@ void to_json(nlohmann::json& j, const LightSourceConfig& l) {
   j["radius"] = p.radius_;
   j["range"] = p.range_;
   j["extinction"] = p.extinction_;
+  if (p.footprint_) {
+    j["crystal_xy"] = WriteFootprint(*p.footprint_);
+  }
+  if (p.snow_) {
+    auto& snow = j["snow_reflection"];
+    snow = WriteFootprint(p.snow_->patch);
+    snow["z"] = p.snow_->z;
+    snow["albedo"] = p.snow_->albedo;
+  }
+  if (p.integrate_entry_) {
+    j["integrate_entry"] = true;
+    if (p.guide_direction_) {
+      j["guide_direction"] = true;
+      if (!p.direction_seeds_.empty()) {
+        j["direction_seeds"] = p.direction_seeds_;
+      }
+    }
+  }
   if (p.z_min_) {
     j["z_min"] = *p.z_min_;
   }
@@ -111,6 +138,34 @@ void from_json(const nlohmann::json& j, LightSourceConfig& l) {
     j.at("radius").get_to(p.radius_);
     j.at("range").get_to(p.range_);
     j.at("extinction").get_to(p.extinction_);
+    if (j.contains("crystal_xy")) {
+      p.footprint_ = ReadFootprint(j.at("crystal_xy"));
+    }
+    if (j.contains("snow_reflection")) {
+      const auto& s = j.at("snow_reflection");
+      p.snow_ = LampSnow{ ReadFootprint(s), s.at("z").get<float>(), s.at("albedo").get<float>() };
+    }
+    p.guide_direction_ = j.value("guide_direction", false);
+    p.integrate_entry_ = j.value("integrate_entry", p.guide_direction_);
+    if (p.guide_direction_ && !p.integrate_entry_) {
+      throw std::invalid_argument("guide_direction requires integrate_entry");
+    }
+    if (j.contains("direction_seeds")) {
+      const auto& seeds = j.at("direction_seeds");
+      if (!p.guide_direction_ || !seeds.is_array() || seeds.empty() || seeds.size() > 64) {
+        throw std::invalid_argument("direction_seeds needs guide_direction and 1 to 64 [z,t] pairs");
+      }
+      for (const auto& pair : seeds) {
+        if (!pair.is_array() || pair.size() != 2 || !pair[0].is_number() || !pair[1].is_number()) {
+          throw std::invalid_argument("expected an air-side [z,t] pair");
+        }
+        const float z = pair[0].get<float>(), t = pair[1].get<float>();
+        if (!(double(z) * z + double(t) * t < 1)) {
+          throw std::invalid_argument("direction_seeds must lie inside the incident disk");
+        }
+        p.direction_seeds_.push_back({ z, t });
+      }
+    }
     if (j.contains("z_min")) {
       p.z_min_ = j.at("z_min").get<float>();
     }
@@ -131,6 +186,13 @@ void from_json(const nlohmann::json& j, LightSourceConfig& l) {
 
 void ValidateLamp(const LampParam& p) {
   const auto finite = [](float v) { return std::isfinite(v); };
+  const auto valid = [&](const LampFootprint& f) {
+    const float dx = f.x_max - f.x_min, dy = f.y_max - f.y_min;
+    return dx > 0 && dy > 0 && finite(dx * dy) && dx * dy > 0;
+  };
+  if (p.footprint_ && !valid(*p.footprint_)) {
+    throw std::invalid_argument("light_source.crystal_xy requires finite increasing x and y bounds");
+  }
   if (!finite(p.altitude_) || p.altitude_ < -90 || p.altitude_ > 90 || !finite(p.azimuth_) || !finite(p.distance_) ||
       !(p.distance_ > 0) || !finite(p.radius_) || p.radius_ < 0 || !(p.distance_ > p.radius_) || !finite(p.range_) ||
       p.range_ < 0 || !finite(p.extinction_) || p.extinction_ < 0 || (p.z_min_ && !finite(*p.z_min_)) ||
@@ -138,6 +200,13 @@ void ValidateLamp(const LampParam& p) {
     throw std::invalid_argument(
         "light_source lamp: finite altitude in [-90,90], distance > radius >= 0, range/extinction >= 0 and ordered "
         "height bounds required");
+  }
+  if (p.snow_) {
+    const auto& s = *p.snow_;
+    if (!valid(s.patch) || !finite(s.z) || !(s.z < 0) || !(s.albedo >= 0 && s.albedo <= 1) ||
+        !(MakeDivergentLamp(p).center.z - p.radius_ > s.z)) {
+      throw std::invalid_argument("snow_reflection needs ordered XY bounds, albedo in [0,1] and z below eye and lamp");
+    }
   }
   if (p.beam_) {
     const auto& b = *p.beam_;
@@ -167,8 +236,24 @@ divergent::Beam MakeDivergentBeam(const LampParam& p) {
 }
 
 divergent::Medium MakeDivergentMedium(const LampParam& p) {
-  return { p.range_,     p.z_min_.has_value(), p.z_min_.value_or(0), p.z_max_.has_value(), p.z_max_.value_or(0),
-           p.extinction_ };
+  divergent::Medium m{};
+  m.range = p.range_;
+  m.has_z_min = p.z_min_.has_value();
+  m.z_min = p.z_min_.value_or(0);
+  m.has_z_max = p.z_max_.has_value();
+  m.z_max = p.z_max_.value_or(0);
+  m.extinction = p.extinction_;
+  if (p.footprint_) {
+    const auto& f = *p.footprint_;
+    m.crystals = { 1, f.x_min, f.x_max, f.y_min, f.y_max };
+  }
+  if (p.snow_) {
+    const auto& f = p.snow_->patch;
+    m.snow = { 1, f.x_min, f.x_max, f.y_min, f.y_max };
+    m.snow_z = p.snow_->z;
+    m.albedo = p.snow_->albedo;
+  }
+  return m;
 }
 
 divergent::OrientationSupport DivergentOrientationSupport(const AxisDistribution& axis) {

@@ -652,6 +652,8 @@
 // 504: exclusive Colors scene, display and result-frame accessors (additive).
 // 505: recompile scene clients: GridLine 24 -> 36, RenderParam 6460 -> 9560 (pixel strokes,
 // marker-relative circles and custom horizon style).
-#define LUMICE_API_VERSION 505
+// 506: opt-in Q2 entry, exit and internal grazing contours. Existing readers and layouts unchanged.
+// 507: controlled whole-sphere path power contour with held-out coverage.
+#define LUMICE_API_VERSION 507
 
 #endif  // LUMICE_API_VERSION_H_

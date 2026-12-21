@@ -20,6 +20,10 @@ selected sky region?
 - The main canvas has independent MC Image (default on), Path Density (on-demand
   BandSum), Arc Curves, Blur Band and Dispersion layers. MC and Density together
   use a 25% / 75% blend; both off leaves dark sky with the enabled vector layers.
+  Path Flux 90% owns an independent, cancellable whole-sphere query. It uses
+  the captured law and the selected physical class. The legend reports the
+  held-out power fraction or an unresolved status. The contour leaves the
+  ideal arc selection, picking, path density and MC display unchanged.
   Arc Curves is a main-canvas master, preserving native layer preferences and the
   shared cursor. The axis law automatically recommends the reference skeleton;
   there is no manual skeleton override in either GUI host. TIR Markers defaults

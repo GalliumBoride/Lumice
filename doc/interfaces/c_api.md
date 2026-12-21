@@ -46,7 +46,7 @@ Link against the `lumice` static library.
 ```c
 // lumice_api_version.h — a leaf header; include it explicitly where the macro is used
 // (lumice_base.h deliberately does not include it, see below)
-#define LUMICE_API_VERSION 505        // ABI version, encoded major*100 + minor (v5.05)
+#define LUMICE_API_VERSION 507        // ABI version, encoded major*100 + minor (v5.07)
 // v5.04 adds SceneSetExclusiveColors, SetNaturalVisible and FrameGetColorAssignment
 // with LUMICE_ColorAssignment; existing symbols and layouts are unchanged.
 // v5.03 adds GetActiveScatteringLayerCount; existing symbols and layouts are unchanged.
@@ -271,6 +271,21 @@ compatibility surface or `raypath` CLI. `lumice_analyze.h` is not a renamed old 
 protocol. MC `analyze`, `render`, `benchmark`, filtering, coloring and the standalone analytic
 library's export surface remain.
 
+### Whole-sky path power (ABI 507)
+
+`LUMICE_AnalyzePathFluxControlled` accepts 1–64 literal paths of the same
+shape and refractive index, positive integer multiplicities, a density and
+a unit sight line to a point Sun. Supply 4096–1048576 draws **per set**
+and a sequence seed. Pass null control for an uninterrupted query.
+`LUMICE_AnalyzeGetFluxContour` borrows the frozen result's unit sight-line
+pairs. Join each by the shorter great-circle arc. Destroy the owner with
+`LUMICE_AnalyzeResultDestroy`. The three power and effective sample counts
+refer to field construction, percentile fit and independent check. Fractions
+are on [0,1]. Only `LUMICE_FLUX_RESOLVED` supplies segments. Pinned, point,
+no power detected, unstable and cancelled are distinct result statuses.
+The caller supplies symmetry members and weights. See [the numerical
+definition and limitations](../gui/path-inspector.md#power-contours-at-narrow-and-broad-tilt).
+
 ### Q² corridor boundaries and TIR profiles (v5.02)
 
 These are independent typed results, not new caustic kinds. One literal path query returns
@@ -354,6 +369,36 @@ Units and independent availability:
 The engine and test-api exports are generated from `lumice_analyze.h` via
 `cmake/export_surfaces.cmake`; the standalone `LUMICE_ANALYTIC_*` library ABI is unchanged.
 No GUI drawing, ridge/envelope extraction or chromatic curve tracking is part of this interface.
+
+### Experimental lamp JSON
+
+Scene JSON accepts `crystal_xy`, `snow_reflection` and `integrate_entry` on
+lamps. The [configuration reference](../configuration.md) defines their
+units and defaults. They survive JSON load, commit and lamp-to-lamp geometry
+updates. A change to Sun clears them. The existing `LUMICE_LightGeometry`
+layout exposes the standard single lamp fields only. Set these experimental
+options through scene JSON.
+
+### Q² optical grazing limits (v5.06)
+
+Call `AnalyzeTraceGrazingBoundariesControlled` with the same arguments and
+readers as the corridor query. It requires two free axes and at least two
+faces. The original corridor query still returns only walls and internal TIR.
+The new query follows the optical closure with partial reflections allowed.
+Finite-face overlap and density are outside this query.
+
+The dimensionless residuals for `ENTRY_GRAZING` and `INTERNAL_GRAZING` are
+the signed incidence cosines. For `EXIT_GRAZING` the residual is the outward
+incidence cosine minus `sqrt(1 - 1/n²)`. At this critical angle the outgoing
+direction is the normalized tangential component of the last internal segment.
+An exact unfolded parallel slab reports the coincident limit at entry only.
+Coincident internal steps retain individual arcs and zero-based step indices.
+
+Use the step, face, branch, endpoints, q, residual and the geometry's param,
+pose, u, sky and arclength. Corridor margin and sky Jacobian are unavailable
+(NaN), regular is false, and derivative and side-probe fields are unused.
+These geometry samples carry no flux or TIR profile. Check coverage even
+when the status is SAMPLED. The finite search can miss subcell components.
 
 ### Retained capability version history
 

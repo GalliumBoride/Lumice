@@ -46,6 +46,114 @@ struct Fixture {
   }
 };
 
+// Light-point construction on the radius-n sphere. This is independent of the
+// propagation chain, its derivatives, and its Snell discriminant convention.
+TEST(GrazingBoundary, ColumnLightPointLimitsAndLiteralReflectionSteps) {
+  const Fixture f;
+  const double k = std::sqrt(kN * kN - 1);
+  bool entry = false, exit = false, seam = false;
+  for (const auto& word : std::vector<std::vector<int>>{ { 3, 5 }, { 3, 1, 5 }, { 3, 1, 5, 8, 2 } }) {
+    const int count = static_cast<int>(word.size());
+    int slots[5]{};
+    EXPECT_EQ(ResolveFaceSequence(f.normals, word.data(), count, slots), Status::kOk);
+    const auto trace = TraceGrazingBoundaries(f.normals, f.polygons, slots, count, kN, f.sun, PoseManifold::Column());
+    EXPECT_EQ(trace.status, BoundaryStatus::kSampled);
+    EXPECT_EQ(trace.coverage.corridor_evaluations, 0);
+    EXPECT_FALSE(trace.arcs.empty()) << word.size();
+    auto normal = [&](int step) { return f.normals.normal[slots[step]]; };
+    for (const auto& arc : trace.arcs) {
+      EXPECT_EQ(arc.face, word.at(arc.step));
+      const bool at_entry = arc.kind == BoundaryKind::kEntryGrazing;
+      const bool at_exit = arc.kind == BoundaryKind::kExitGrazing;
+      EXPECT_EQ(at_entry, arc.step == 0);
+      EXPECT_EQ(at_exit, arc.step == count - 1);
+      entry |= at_entry;
+      exit |= at_exit;
+      seam |= arc.kind == BoundaryKind::kInternalGrazing;
+      for (const auto& node : arc.nodes) {
+        const auto& g = node.geometry;
+        const double c = so3::Dot3(g.u, normal(0));
+        EXPECT_GE(c, -3e-9);
+        if (at_entry) {
+          EXPECT_NEAR(c, 0, 3e-9);
+        }
+        double p[3];
+        for (int i = 0; i < 3; ++i) {
+          p[i] = g.u[i] + (std::sqrt(c * c + k * k) - c) * normal(0)[i];
+        }
+        for (int step = 1; step < count - 1; ++step) {
+          const double q = so3::Dot3(p, normal(step));
+          EXPECT_LE(q, 4e-9);
+          if (arc.step == step) {
+            EXPECT_NEAR(q, 0, 4e-9);
+          }
+          for (int i = 0; i < 3; ++i) {
+            p[i] -= 2 * q * normal(step)[i];
+          }
+        }
+        const double q = so3::Dot3(p, normal(count - 1));
+        EXPECT_LE(q, -k + 4e-9);
+        if (at_exit) {
+          EXPECT_NEAR(q, -k, 4e-9);
+        }
+        const double root = at_exit ? 0 : std::sqrt(std::max(0., q * q - k * k));
+        double body[3];
+        WorldToBody(g.pose, g.sky, body);
+        EXPECT_NEAR(so3::Norm3(g.sky), 1, 1e-12);
+        for (int i = 0; i < 3; ++i) {
+          EXPECT_NEAR(body[i], p[i] - (q + root) * normal(count - 1)[i], 1e-7);
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(entry);
+  EXPECT_TRUE(exit);
+  EXPECT_TRUE(seam);
+}
+
+TEST(GrazingBoundary, ParallelInternalFacesShareAnUnbrokenSeamWithBothIdentities) {
+  const Fixture f;
+  const int faces[] = { 3, 1, 5, 8, 2 };
+  int slots[5]{};
+  ASSERT_EQ(ResolveFaceSequence(f.normals, faces, 5, slots), Status::kOk);
+  for (const auto& manifold : { PoseManifold::Column(), PoseManifold::Lowitz(15) }) {
+    const auto trace = TraceGrazingBoundaries(f.normals, f.polygons, slots, 5, kN, f.sun, manifold);
+    std::vector<const BoundaryArc*> left, right;
+    for (const auto& arc : trace.arcs) {
+      if (arc.kind == BoundaryKind::kInternalGrazing) {
+        (arc.face == 5 ? left : right).push_back(&arc);
+      }
+    }
+    EXPECT_FALSE(left.empty());
+    EXPECT_EQ(left.size(), right.size());
+    for (size_t i = 0; i < std::min(left.size(), right.size()); ++i) {
+      EXPECT_EQ(left[i]->step, 2);
+      EXPECT_EQ(right[i]->step, 3);
+      EXPECT_EQ(left[i]->nodes.size(), right[i]->nodes.size());
+      EXPECT_EQ(left[i]->nodes.front().q[0], right[i]->nodes.front().q[0]);
+      EXPECT_EQ(left[i]->nodes.back().q[1], right[i]->nodes.back().q[1]);
+      EXPECT_GT(left[i]->nodes.back().geometry.arclength, 0.1);
+    }
+  }
+}
+
+TEST(GrazingBoundary, ParallelSlabHasOneLimitAndNoArtificialHalo) {
+  const Fixture f;
+  const int faces[] = { 3, 6 };
+  int slots[2]{};
+  ASSERT_EQ(ResolveFaceSequence(f.normals, faces, 2, slots), Status::kOk);
+  const auto trace = TraceGrazingBoundaries(f.normals, f.polygons, slots, 2, kN, f.sun, PoseManifold::Column());
+  ASSERT_FALSE(trace.arcs.empty());
+  for (const auto& arc : trace.arcs) {
+    EXPECT_EQ(arc.kind, BoundaryKind::kEntryGrazing);
+    for (const auto& node : arc.nodes) {
+      for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(node.geometry.sky[i], f.sun[i], 1e-12);
+      }
+    }
+  }
+}
+
 // Independent Snell/vector reflection construction, no chain/domain/TIR helper.
 // Returns LI-sign discriminants and the internal-face physical incidence gates.
 struct Physical {

@@ -381,6 +381,17 @@ bool DeserializeFromJson(const std::string& json_str, SceneDocument& out_state) 
   state.lamp.extinction_per_km = 0;
   const bool is_lamp = root.contains("scene") && root["scene"].contains("light_source") &&
                        root["scene"]["light_source"].value("type", std::string{}) == "lamp";
+  if (is_lamp) {
+    const auto& light = root["scene"]["light_source"];
+    if (light.contains("crystal_xy") || light.contains("snow_reflection") || light.contains("integrate_entry") ||
+        light.contains("guide_direction") || light.contains("direction_seeds")) {
+      const std::string message =
+          "This lamp experiment uses CLI-only fields. Open it in the lamp scene tool to preserve those settings.";
+      AppendDocumentLoadNotice(message);
+      GUI_LOG_WARNING("[FileIO] {}", message);
+      return false;
+    }
+  }
   if (is_lamp && root.contains("filter")) {
     for (const auto& filter : root["filter"]) {
       const auto type = filter.value("type", std::string{});

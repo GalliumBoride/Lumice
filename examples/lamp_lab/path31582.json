@@ -1,0 +1,15 @@
+{
+  "rays_per_term": 1048576, "max_hits": 5, "seed": 9137,
+  "medium": {"range": 0, "extinction": 0.001},
+  "camera": {"fov": 110, "elevation": 12, "azimuth": 0, "width": 800, "height": 480},
+  "path": "3-1-5-8-2", "integrate_entry": true,
+  "lamps": [
+    {"x": 19.562952, "y": 0, "z": 4.158234, "radius": 0.15, "power": 1, "spectrum": "D65"}
+  ],
+  "populations": [
+    {"x_min": -1000, "x_max": 1000, "y_min": -1000, "y_max": 1000, "z_min": -1.6, "z_max": 1000,
+     "density": 1, "height": 1, "zenith": 90, "tilt": 1}
+  ],
+  "ground": {"enabled": false, "z": -1.6, "albedo": 0.8,
+             "x_min": 2, "x_max": 34, "y_min": -18, "y_max": 18}
+}

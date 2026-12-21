@@ -647,6 +647,39 @@ overhead/underfoot lamp, zenith and roll must also be continuous. Wide/random la
 overhead lamps use toroid sampling; narrow/frozen zenith or roll use pose closure,
 including smooth nonuniform azimuth. Lamp scenes run on the CPU backend and on the Metal and CUDA backends; a backend without lamp support falls back to CPU.
 
+**Experimental lamp composition.** The [lamp example](../examples/lamp_lab/README.md)
+uses three optional JSON fields on a lamp. They are absent by default.
+The single-lamp GUI importer refuses such documents to avoid losing data.
+
+- `crystal_xy` takes finite increasing `x_min`, `x_max`, `y_min`, `y_max` in world
+  units. Intersect the bounds with the range and altitude slab at each placement.
+- `snow_reflection` takes the same XY bounds plus `z` below the observer and
+  entire lamp, and `albedo` between zero and one. This term is the reflected
+  component alone. Zenith and roll must have continuous distributions.
+- `integrate_entry: true` enables conditional entry-area integration. Regular
+  prisms use strip integrals for cap-only and parallel-side paths and polygon
+  clipping for other supported sequences. Numerically unresolved regular cuts
+  revert to random entry points. The CPU and CUDA backends also clip actual finite faces for a
+  single deterministic prism or pyramid with a positive raypath filter of 2–7
+  hits. Other combinations retain ordinary tracing.
+- `guide_direction: true` requests a 32 by 32 direction proposal based on
+  aperture and scalar Fresnel power at reference index 1.31. It enables
+  `integrate_entry` when omitted. Explicitly disabling integration at the
+  same time is invalid. A uniform mixture component preserves coverage and
+  each sample uses the inverse probability from the integer CDF. The trace
+  still uses the sampled wavelength and verifies the face sequence. This
+  experiment supports CPU and CUDA for the geometries above. Metal keeps
+  its existing direction proposal. Both options are off by default.
+- `direction_seeds` is an optional array of 1 to 64 pairs such as
+  `[[0.855, 0.51]]`. It requires `guide_direction`. Each pair gives
+  air-side tangent components [z,t] in the entrance face frame, strictly
+  inside the unit disk. The height solver in `examples/lamp_lab` provides
+  these hints for a single literal and a fixed shape. The reference grid
+  can concentrate bins near the hints. Its CDF includes the exact cell
+  areas and the sample weight uses the realized cell probability.
+  The full proposal domain is retained even when the shape, symmetry
+  member or wavelength differs from that used to generate the hints.
+
 **Direct path sampling on CPU, Metal and CUDA.** Rerun the project to
 resample a rare positive raypath such as PBD 3–1–5–8–2. Opening a saved
 preview alone does not recompute it. The gain is more qualifying rays per

@@ -370,6 +370,71 @@ provenance readable; full technical coverage and numerical evidence stay in
 Diagnostics. Selecting an arc or fiber node reveals its crystal/ray; pending
 node details are labeled as loading rather than displaying stale optics.
 
+### Grazing limits in the sky view
+
+With **Arc Curves** enabled, select a refracting Sun path with two free axes
+(for example Column or Lowitz). Open **Layers** on the Analyze canvas or
+**Overlays** in the Inspector. All three switches default off.
+
+| Layer | Color | Physical limit |
+| --- | --- | --- |
+| Entry Grazing | Mint | Incident sunlight runs parallel to the entry face. |
+| Exit Grazing | Orange | Refraction out of the crystal reaches the tangent direction. |
+| Internal Grazing | Violet | The internal ray runs along a reflecting face. |
+
+For a regular Column prism at solar altitude 20°, try **3-1-5-8-2**.
+The F5 and F8 seams coincide after unfolding. Hover the violet line to see
+both one-based steps. For parallel slabs the exit and entry limits coincide
+and the entry switch controls their shared locus.
+
+These reference-index contours allow partial reflection and use infinite
+face planes. A line can extend beyond the bright region. Add **Corridor Walls**
+to compare the finite crystal and **Density** to see where the path contributes.
+**TIR Arcs** marks the transition between partial and total reflection, a
+different condition from internal grazing.
+
+The first switch requests all three families on the worker. Later switches
+reuse the same path and orientation result. The lines have hover labels only
+and leave picking and profiles unchanged. Diagnostics reports the sampling
+budget and unresolved cells. Small loops and tangencies may be missed.
+
+### Power contours at narrow and broad tilt
+
+**Layers → Path Flux 90%** estimates a region containing 90% of the selected
+path's linear power over the whole sky, including the chosen symmetry members.
+It can consist of several islands and holes. It works with Density hidden.
+The cyan line has no picking targets. Hide Arc Curves to see it on its own.
+
+Changing the standard deviation at fixed mean leaves the ideal caustic,
+grazing and critical-angle references fixed. Transmission, projected aperture
+and ray directions may vary asymmetrically around the reference. Blur Band
+linearizes the local response. A Gaussian has no sharp cutoff.
+
+The calculation assumes a point Sun and the analysis refractive index. For
+each member and pose it integrates the projected area of the finite entry
+corridor times the complete Fresnel product against the captured pose law
+on SO(3). The optical and corridor tolerances match the analytic kernel.
+Each symmetry representative enters with its multiplicity. The proposal
+samples the body Sun and twist with a nonzero uniform component, correcting
+for the full proposal density. The estimator uses three independently seeded
+sets of 131072 draws per class. The first builds an area-normalized field on
+a shared octahedral mesh with 192 subdivisions per edge and three smoothing
+passes. The second fits the weighted percentile on unbinned sky directions.
+The third estimates the fraction inside the very same interpolated level set.
+The legend reports this last check. Projection, camera cropping, exposure,
+the MC blend and the separate BandSum density map never set the threshold.
+
+This is a numerical power estimate with finite angular resolution. Fine
+structure can merge. It gives neither a geometric support limit nor a
+confidence bound. All three sets must have effective sample size at least
+2048 and maximum/minimum total power ratio at most 1.12. Both coverage
+estimates must be within two percentage points of 90%. A pinned law, point
+image, unresolved power, unstable estimate or cancellation yields no line.
+No detected power does not establish that a path is impossible. Rare tails
+may fall below numerical resolution. The MC image may include other paths,
+dispersion and a finite solar disk. This diagnostic does not integrate a
+divergent lamp scene.
+
 ## Layout and display lifetimes
 
 **TIR Markers** is a display-only preference, off by default and shared by the
