@@ -4,7 +4,7 @@ import math
 import numpy as np
 
 from height_bounds import bracket
-from lamp_flux import (HERE, axis_requirement, from_height, load, measure, prepare, segments,
+from lamp_flux import (HERE, axis_requirement, contributions, from_height, load, measure, prepare, segments,
                        solid_angles, spherical_density, terms)
 from path_heights import free_height, interval, planes, target, trace_constraints
 from verify_heights import check_contacts
@@ -41,6 +41,20 @@ def check_domain(cfg):
 
 
 def check_masks():
+    frames = [np.array([[3., 2.]]), np.array([[4., 6.]])]
+    samples = [dict(name="L1_C1", layer="direct", y=[3., 4.], inside=[3., 4.]),
+               dict(name="L1_C1", layer="snow", y=[2., 6.], inside=[0., 0.])]
+    terms_report = contributions(samples, frames, np.array([[True, False]]))
+    assert terms_report[0]["share_inside"] == 1. and terms_report[1]["captured"] == 0.
+    assert math.isclose(sum(x["share"] for x in terms_report), 1.)
+    assert math.isclose(sum(x["delta_total"] for x in terms_report), 2./3.)
+    assert all(x["share_inside"] is None for x in contributions(samples, frames, None))
+    try:
+        contributions(samples, frames, np.array([[False, True]]))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Mismatched component mask was accepted")
     camera = dict(width=144, height=96, fov=90)
     omega = solid_angles(camera)
     expected = 4*math.atan(1.5/math.sqrt(1 + 1.5**2 + 1))

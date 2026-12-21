@@ -202,3 +202,22 @@ level. Invalid results still have diagnostics in flux.json. The primary
 data are total.npy, Y-1.npy through Y-3.npy and mask.npy. The SVG
 follows exact pixel edges. The light editor also exports the scene,
 individual runs, previews and domains.json.
+
+## GPU and light contributions
+
+Run `python verify_cuda.py --output results/comparison` on a CUDA build.
+The test checks the selected backend and the convex path diagnostic. It
+compares independent renders, so it expects statistical agreement.
+Use `python verify_matrix.py --pyramid cuda --full-sky --output results/sky`
+for the full-sphere checks. Metal uses its ordinary estimator. The editor
+selects the CPU in automatic mode on macOS for this geometry.
+
+In the contribution table each row corresponds to a lamp, a crystal
+population and either direct light or a single snow reflection. Only the
+two validation runs contribute. The share of total Y, captured fraction
+and share of enclosed Y pool both runs. All terms use one region calibrated
+on separate runs. The signed change is (B - A) for that term divided by
+the mean of both scene totals. The changes sum to the fractional change
+in scene Y. A rejected contour still reports totals and changes, suppressing
+region statistics. A stable aggregate need not imply stable individual terms.
+The raw checks and shares are in the contributions array of flux.json.

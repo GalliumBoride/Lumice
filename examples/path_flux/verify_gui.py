@@ -55,6 +55,12 @@ def main():
                 v.identify(SimpleNamespace(x=x, y=y))
                 assert viewer.LAYERS[i][0] in v.hover.get()
             switch.set(False)
+        v.wheel(SimpleNamespace(x=512, y=300, num=4, delta=0))
+        assert v.zoom > 1
+        v.wheel(SimpleNamespace(x=512, y=300, num=5, delta=0))
+        assert v.zoom == 1 and v.dx == v.dy == 0
+        if v.timer is not None:
+            root.after_cancel(v.timer)
         print(sys.platform, tk.TkVersion, "replay" if args.replay else "native query", "8 overlays and hover passed")
     finally:
         root.destroy()

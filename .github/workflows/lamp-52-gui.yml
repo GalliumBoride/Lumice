@@ -37,11 +37,17 @@ jobs:
       - name: Install build tools
         if: runner.os != 'Linux'
         run: python -m pip install jinja2 ninja
+      - name: Use the interpreter with build dependencies
+        if: runner.os != 'Linux'
+        shell: bash
+        run: python -c 'import sys; print("BUILD_PYTHON="+sys.executable.replace(chr(92),"/"))' >> "$GITHUB_ENV"
       - name: Configure
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DBUILD_TEST=ON -DBUILD_GUI=ON -DBUILD_SHARED_LIBS=OFF
           -DLUMICE_IPO=OFF -DLUMICE_ISA_LEVEL=baseline
+          "-DPython_EXECUTABLE=${{ env.BUILD_PYTHON || '/usr/bin/python3' }}"
+          "-DPython3_EXECUTABLE=${{ env.BUILD_PYTHON || '/usr/bin/python3' }}"
       - name: Compile GUI, analysis client and tests
         run: >-
           cmake --build build --parallel 3 --target

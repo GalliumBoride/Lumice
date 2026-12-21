@@ -163,7 +163,9 @@ def contributions(samples, totals, mask):
     for row in samples:
         y = sum(row['y'])
         part = sum(row['inside'])
-        output.append(dict(name=row['name'], layer=row['layer'], check_y=row['y'],
+        # Signed contribution to the change of total Y from check A to B.
+        delta = 2*(row['y'][1]-row['y'][0])/total if total else None
+        output.append(dict(name=row['name'], layer=row['layer'], check_y=row['y'], delta_total=delta,
                            share=y/total if total else None, check_inside=row['inside'] if inside else None,
                            captured=part/y if inside and y else None, share_inside=part/inside if inside else None))
     return output
@@ -232,6 +234,8 @@ def overlay(dest, mask, image, full_sky=False):
 
 
 def check_scene(scene, engine, output, backend='auto', notify=print, boxes=31, smoothing=4.):
+    if not 0 < smoothing < math.inf:
+        raise ValueError('A finite positive smoothing scale is required')
     scene, domains = prepare(scene, boxes, notify)
     seed = int(scene.get('seed', 9137)) or 9137
     seeds = [1 + (seed - 1 + 104729*i) % 2147483646 for i in range(4)]

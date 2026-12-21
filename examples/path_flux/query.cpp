@@ -100,7 +100,11 @@ void PrintLines(const LUMICE_AnalyzePath* path, const double* sun, double zenith
     const auto& m = d.fold_matrix;
     const double commutator = std::max({ std::abs(m[0] - m[4]), std::abs(m[1] + m[3]), std::abs(m[2]),
                                          std::abs(m[5]), std::abs(m[6]), std::abs(m[7]) });
-    if (d.slab && commutator <= d.cosine_tolerance) {
+    double mismatch = 0;
+    for (int k = 0; k < 3; ++k) {
+      mismatch = std::max(mismatch, std::abs(d.entry_normal[k] + d.unfolded_exit_normal[k]));
+    }
+    if (d.slab && std::max(mismatch, commutator) <= d.cosine_tolerance) {
       std::cout << "{\"type\":\"collapsed\",\"status\":0,\"unresolved\":0,\"failed\":0,\"arcs\":[]}]}\n";
       return;
     }

@@ -44,8 +44,8 @@ def edit(args, engine, render, load, save):
     views.add(details, text="光源贡献")
     summary = tk.StringVar(value="点击「高度 + 90%」分析各光源和晶群的贡献。")
     ttk.Label(details, textvariable=summary, wraplength=620).pack(anchor="w", pady=(0, 10))
-    table = ttk.Treeview(details, columns=("term", "layer", "share", "captured", "inside"), show="headings")
-    for col, label in zip(table["columns"], ("灯 / 晶群", "类型", "占总 Y", "本项被圈入", "占圈内 Y")):
+    table = ttk.Treeview(details, columns=("term", "layer", "share", "captured", "inside", "delta"), show="headings")
+    for col, label in zip(table["columns"], ("灯 / 晶群", "类型", "占总 Y", "本项被圈入", "占圈内 Y", "变动 / 总 Y")):
         table.heading(col, text=label)
         table.column(col, width=100, minwidth=65, anchor="center")
     scroll = ttk.Scrollbar(details, orient="vertical", command=table.yview)
@@ -74,11 +74,13 @@ def edit(args, engine, render, load, save):
             report = load(result / "flux.json")
             scope = "全景 4π" if report["full_sky"] else "画内"
             detail = "圈内指所有分量共用的 90% 区域。" if report["status"] == "checked" else "复查未通过，省略区域统计。"
-            summary.set(f"上一次渲染    ·    {scope}线性 Y    ·    合并两次独立复查。{detail} 破折号表示无定义。")
+            summary.set(f"上一次渲染    ·    {scope}线性 Y    ·    合并两次独立复查。{detail}\n末列为本项从 A 到 B 的变化量除以两次总 Y 的均值。破折号表示无定义。")
             for row in report.get("contributions", []):
                 kind = "直射" if row["layer"] == "direct" else "雪面反射"
                 fractions = ["—" if row[k] is None else f"{row[k]:.3%}" for k in ("share", "captured", "share_inside")]
-                table.insert("", "end", values=(row["name"], kind, *fractions))
+                change = row.get("delta_total")
+                delta = "—" if change is None else f"{change:+.3%}"
+                table.insert("", "end", values=(row["name"], kind, *fractions, delta))
             return
         key = list(canvases)[views.index("current")]
         c = canvases[key]

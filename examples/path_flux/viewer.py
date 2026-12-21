@@ -184,6 +184,9 @@ class Viewer:
         tk.Label(win, textvariable=self.hover, font=("Microsoft YaHei UI", 9), anchor="w", bg=BG,
                  fg="#ffcb76").pack(fill="x", padx=20)
         self.canvas.bind("<MouseWheel>", self.wheel)
+        if win.tk.call("tk", "windowingsystem") == "x11":
+            self.canvas.bind("<Button-4>", self.wheel)
+            self.canvas.bind("<Button-5>", self.wheel)
         self.canvas.bind("<ButtonPress-1>", self.begin)
         self.canvas.bind("<B1-Motion>", self.drag)
         self.canvas.bind("<Double-Button-1>", self.reset)
@@ -251,7 +254,8 @@ class Viewer:
 
     def wheel(self, event):
         x, y = event.x-self.canvas.winfo_width()/2, event.y-self.canvas.winfo_height()/2
-        z = max(1, min(120, self.zoom * (1.25 if event.delta > 0 else .8)))
+        up = event.num == 4 or (event.num != 5 and event.delta > 0)
+        z = max(1, min(120, self.zoom * (1.25 if up else .8)))
         self.dx = x - (x-self.dx)*z/self.zoom
         self.dy = y - (y-self.dy)*z/self.zoom
         self.zoom = z
