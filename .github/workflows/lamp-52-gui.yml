@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        # Retry macOS alone when the hosted ARM queue has no capacity.
+        os: ${{ fromJSON(startsWith(github.event.head_commit.message, '[macOS]') && '["macos-15-intel"]' || '["ubuntu-24.04","macos-15","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     steps:
@@ -50,7 +51,7 @@ jobs:
           "-DPython3_EXECUTABLE=${{ env.BUILD_PYTHON || '/usr/bin/python3' }}"
       - name: Compile GUI, analysis client and tests
         run: >-
-          cmake --build build --parallel 3 --target
+          cmake --build build --parallel 4 --target
           LumiceGUI gui_test gui_unit_test composition_correctness_test FluxQuery
       - name: Native GUI logic and composition
         run: ctest --test-dir build --no-tests=error --output-on-failure -R "^Lumice(GuiUnit|CompositionCorrectness)Test$"
