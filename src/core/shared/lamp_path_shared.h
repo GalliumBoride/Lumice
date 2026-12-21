@@ -202,8 +202,8 @@ LM_FN float LampStripArea(LM_CONSTANT_REF const LampPath& path, float H, float n
     const float x = LampRamp(start, LM_FMIN(end, m), 0.5f, (q / (4 * a) - LM_FABS(t)) / z, left);
     const float y = LampRamp(LM_FMAX(start, m), LM_FMIN(end, 2 * m), 1.0f, -(q / (4 * a) + LM_FABS(t)) / z, right);
     const float b = x > y ? left : right;
-    const float half = (2 * a - LM_FABS(a - q * b / z)) / (4 * a), shift = t * b / z;
-    const float lo = LM_FMAX(-0.25f, -half - shift), hi = LM_FMIN(0.25f, half - shift);
+    const float half_width = (2 * a - LM_FABS(a - q * b / z)) / (4 * a), shift = t * b / z;
+    const float lo = LM_FMAX(-0.25f, -half_width - shift), hi = LM_FMIN(0.25f, half_width - shift);
     point = { (lo + hi) * 0.5f, (path.exit_slab + 0.5f) * H - b };
     return hi - lo > kLampGuard ? x + y : -1;
   }
