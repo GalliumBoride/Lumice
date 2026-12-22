@@ -293,7 +293,7 @@ struct KernelParams {
   // field above keeps its offset. Mirrors the MSL array of the same name.
   RendererPlaneDesc renderers[kMaxRenderersDevice];
   divergent::DeviceParams divergent;
-  uint32_t directed_literal_count;  // Nonzero selects packed root_tf; implicit tail padding to 8 bytes.
+  uint32_t directed_literal_count;  // Nonzero selects packed root_tf.
 };
 // sizeof(ProjParams) == 72 (5 ints + 4 floats + float[9]). Two fields have left it in the 478
 // series: rectangular's `az0` (the lens now consumes the full camera pose out of `rot` like every
@@ -304,14 +304,15 @@ struct KernelParams {
 // the trailing `renderers[]` array, and folded img_w + img_h (8) into num_renderers (4):
 // 13 leading 4-byte scalars = 52 → capture_ray_mask + 4 colour-region knobs + color_class_count
 // = 24 → offset 76, NOT 8-aligned, so 4 bytes of pad land ahead of color_class_bits[16] (uint64)
-// at 80: bits (128) at 80-208, combine[16] (16) at 208-224, and_term_counts_base_offset (4) at
-// 224-228, anchor_proj (72, alignment 4) at 228-300, alloc_tally (4) at 300-304, then
-// renderers[kMaxRenderersDevice] (4 × 84 = 336, alignment 4) at 304-640 — 84, not 80, since each
-// renderer carries its far-side plane offset — and 640 is already a multiple of the struct's
-// alignment of 8 (color_class_bits), so no tail pad. That the two numbers move independently is
-// the whole reason both are asserted rather than one derived from the other.
+// at 80: bits (128) at 80-208, combine[16] (16) at 208-224, then the shared ColorProgram.
+// After assignment come and_term_counts_base_offset (4), anchor_proj (72), alloc_tally (4)
+// and renderers (4 × 84). DeviceParams now ends in guide_roll, so directed_literal_count
+// completes the last 8-byte word without the former four bytes of tail padding.
 static_assert(sizeof(lm_proj::ProjParams) == 72u, "ProjParams layout drift — check projection_shared.h");
-static_assert(sizeof(KernelParams) == 648u + sizeof(ColorProgram) + sizeof(divergent::DeviceParams),
+static_assert(offsetof(KernelParams, divergent) == 640u + sizeof(ColorProgram), "KernelParams::divergent offset drift");
+static_assert(offsetof(KernelParams, directed_literal_count) == 640u + sizeof(ColorProgram) + sizeof(divergent::DeviceParams),
+              "KernelParams::directed_literal_count offset drift");
+static_assert(sizeof(KernelParams) == 644u + sizeof(ColorProgram) + sizeof(divergent::DeviceParams),
               "KernelParams size mismatch — update host struct to match Metal-side layout");
 
 // Device root-gen latitude path tags. Numeric wire encoding is single-sourced
