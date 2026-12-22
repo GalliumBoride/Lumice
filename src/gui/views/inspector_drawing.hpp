@@ -16,6 +16,19 @@
 namespace lumice::gui::views {
 namespace comp = components;
 constexpr double kInspectorPi = 3.14159265358979323846;
+struct GrazingStyle {
+  int kind;
+  const char* key;
+  const char* label;
+  ImU32 ink;
+  const char* description;
+};
+inline constexpr GrazingStyle kGrazingStyles[] = {
+  { LUMICE_ANALYZE_ENTRY_GRAZING, "entry_grazing", "Entry Grazing", viz::kEntryGrazing,
+    "Sunlight runs parallel to the entry face. Optical limit before finite-face clipping." },
+  { LUMICE_ANALYZE_EXIT_GRAZING, "exit_grazing", "Exit Grazing", viz::kExitGrazing,
+    "The refracted ray runs parallel to the exit face. Parallel slabs share the entry limit." },
+};
 // Fixed scientific comparison colors, not success/warning states. Identity is also
 // explicit in headings, n labels and readout tables; no color-only refusal signal.
 constexpr ImU32 kComparisonBlue = IM_COL32(51, 140, 237, 255);

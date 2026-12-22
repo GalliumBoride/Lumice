@@ -1291,6 +1291,47 @@ LUMICE_AnalyzeManifold BoundaryManifold(int family = 2, double roll = 0) {
   return m;
 }
 
+TEST(AnalyzeCapi, GrazingContoursAreOptInOwnedAndCancellable) {
+  EXPECT_GE(LUMICE_API_VERSION, 506);
+  auto path = MakePath({ 3, 5 });
+  const auto m = BoundaryManifold();
+  const auto sun = Sun(20);
+  LUMICE_AnalyzeResult* raw = nullptr;
+  LUMICE_AnalyzeControl* control = nullptr;
+  ASSERT_EQ(LUMICE_AnalyzeControlCreate(&control), LUMICE_OK);
+  LUMICE_AnalyzeControlCancel(control);
+  const auto stopped =
+      LUMICE_AnalyzeTraceGrazingBoundariesControlled(path.get(), sun.data(), &m, nullptr, control, &raw);
+  LUMICE_AnalyzeControlDestroy(&control);
+  ASSERT_EQ(stopped, LUMICE_OK);
+  LUMICE_AnalyzeBoundaryTrace info{};
+  ASSERT_EQ(LUMICE_AnalyzeGetBoundaryTrace(raw, &info), LUMICE_OK);
+  EXPECT_EQ(info.status, LUMICE_ANALYZE_BOUNDARY_CANCELLED);
+  LUMICE_AnalyzeResultDestroy(&raw);
+
+  ASSERT_EQ(LUMICE_AnalyzeTraceGrazingBoundariesControlled(path.get(), sun.data(), &m, nullptr, nullptr, &raw),
+            LUMICE_OK);
+  Result result(raw);
+  path.reset();
+  ASSERT_EQ(LUMICE_AnalyzeGetBoundaryTrace(result.get(), &info), LUMICE_OK);
+  EXPECT_EQ(info.status, LUMICE_ANALYZE_BOUNDARY_SAMPLED);
+  EXPECT_EQ(info.coverage.corridor_evaluations, 0);
+  bool entry = false, exit = false;
+  for (int i = 0; i < info.piece_count; ++i) {
+    LUMICE_AnalyzeBoundaryArc arc{};
+    EXPECT_EQ(LUMICE_AnalyzeGetBoundaryArc(result.get(), i, &arc), LUMICE_OK);
+    entry |= arc.kind == LUMICE_ANALYZE_ENTRY_GRAZING && arc.face == 3 && arc.step == 0;
+    exit |= arc.kind == LUMICE_ANALYZE_EXIT_GRAZING && arc.face == 5 && arc.step == 1;
+    EXPECT_GE(arc.node_count, 2);
+    if (arc.node_count > 0) {
+      EXPECT_FALSE(arc.nodes[0].regular);
+      EXPECT_TRUE(std::isnan(arc.nodes[0].corridor_margin));
+    }
+  }
+  EXPECT_TRUE(entry);
+  EXPECT_TRUE(exit);
+}
+
 TEST(AnalyzeCapi, BoundaryColumnSignedJacobianTirPhysicsAndActualRays) {
   EXPECT_GE(LUMICE_API_VERSION, 502);
   auto path = MakePath({ 3, 5, 1, 7 });

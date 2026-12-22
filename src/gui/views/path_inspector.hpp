@@ -1,9 +1,11 @@
 #pragma once
 
+#include <array>
 #include <functional>
 #include <vector>
 
 #include "gui/analyze_runtime.hpp"
+#include "gui/components/controls.hpp"
 #include "include/lumice_render.h"
 
 namespace lumice::gui::views {
@@ -27,6 +29,8 @@ struct InspectorFrame {
   bool busy = false;
   InspectorStepInteraction* steps = nullptr;
 };
+
+std::array<components::Command, 2> GrazingCommands(const InspectorFrame& frame, bool active);
 
 // The workspace supplies the live shared camera/texture and owns camera edits.
 using InspectorSkyDraw =

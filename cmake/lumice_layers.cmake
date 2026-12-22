@@ -267,6 +267,9 @@ set(LUMICE_LAYER_sim_FILES
   core/divergent_pose.hpp
   core/divergent_sampler.cpp
   core/divergent_sampler.hpp
+  core/lamp_aperture.cpp
+  core/lamp_aperture.hpp
+  core/lamp_aperture_shared.hpp
   core/lamp_path_plan.cpp
   core/lamp_path_plan.hpp
   core/ev_anchor.hpp

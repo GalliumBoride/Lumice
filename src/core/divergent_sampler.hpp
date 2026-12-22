@@ -29,6 +29,7 @@ class DivergentEventSampler {
   divergent::Lamp lamp_;
   divergent::Beam beam_;
   divergent::Medium medium_;
+  divergent::OrientationSupport support_;
   divergent::Sampler kind_;
   AxisDistribution proposal_axis_;
   AxisPoseDensity density_;

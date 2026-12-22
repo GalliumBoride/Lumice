@@ -25,6 +25,45 @@ Json SceneJson(const Json& light) {
 }
 }  // namespace
 
+TEST(LampConfig, SpatialAndApertureExperimentsRoundTripAndValidate) {
+  auto input = LampJson();
+  input["crystal_xy"] = { { "x_min", -3 }, { "x_max", 4 }, { "y_min", -2 }, { "y_max", 0 } };
+  auto& snow = input["snow_reflection"];
+  snow = input["crystal_xy"];
+  snow["z"] = -1.5;
+  snow["albedo"] = 0.75;
+  input["integrate_entry"] = true;
+  input["guide_direction"] = true;
+  const auto value = input.get<lumice::LightSourceConfig>();
+  EXPECT_EQ(Json(value), input);
+  EXPECT_NE(Json(value), LampJson());
+  EXPECT_FALSE(value == LampJson().get<lumice::LightSourceConfig>());
+  EXPECT_EQ(lumice::MakeDivergentMedium(*value.lamp_).snow_z, -1.5f);
+  snow["albedo"] = 1.2;
+  EXPECT_THROW(input.get<lumice::LightSourceConfig>(), std::invalid_argument);
+  snow["albedo"] = 0;
+  snow["z"] = 0;
+  EXPECT_THROW(input.get<lumice::LightSourceConfig>(), std::invalid_argument);
+  snow["z"] = -1;
+  input["crystal_xy"]["x_min"] = 4;
+  EXPECT_THROW(input.get<lumice::LightSourceConfig>(), std::invalid_argument);
+}
+
+TEST(LampConfig, GuideSeedsNeedAnOpenDiskAndDirectionIntegration) {
+  auto input = LampJson();
+  input["direction_seeds"] = { { 0.5f, -0.25f } };
+  EXPECT_THROW(input.get<lumice::LightSourceConfig>(), std::invalid_argument);
+  input["guide_direction"] = input["integrate_entry"] = true;
+  const auto with_seeds = input.get<lumice::LightSourceConfig>();
+  EXPECT_EQ(Json(with_seeds), input);
+  input["direction_seeds"] = { { 0, 1 } };
+  EXPECT_THROW(input.get<lumice::LightSourceConfig>(), std::invalid_argument);
+  input["direction_seeds"] = { { 0, 0, 0 } };
+  EXPECT_THROW(input.get<lumice::LightSourceConfig>(), std::invalid_argument);
+  input.erase("direction_seeds");
+  EXPECT_FALSE(input.get<lumice::LightSourceConfig>() == with_seeds);
+}
+
 TEST(LampConfig, OptionalPhysicsAndSpectrumRoundTripWithoutSolarOrSolverFields) {
   for (int options = 0; options < 8; ++options) {
     auto input = LampJson();

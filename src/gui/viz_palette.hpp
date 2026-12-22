@@ -12,6 +12,8 @@ inline constexpr ImU32 kArcSelected = IM_COL32(255, 242, 206, 255);
 // Mechanism contours: TIR is dashed cyan, geometry-only walls dotted gray.
 inline constexpr ImU32 kTirArc = IM_COL32(38, 151, 186, 255);
 inline constexpr ImU32 kCorridorWall = IM_COL32(167, 174, 184, 190);
+inline constexpr ImU32 kEntryGrazing = IM_COL32(90, 222, 166, 245);
+inline constexpr ImU32 kExitGrazing = IM_COL32(255, 159, 86, 245);
 
 // Recessive uncertainty envelope, distinct from the warm path-density raster.
 inline constexpr ImU32 kBlurFill = IM_COL32(105, 163, 166, 38);

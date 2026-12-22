@@ -372,6 +372,11 @@ SceneConfig ParseSceneConfig(const nlohmann::json& j_scene, const ConfigManager&
     // All layers have already been parsed and their references resolved. Solver-specific
     // compatibility applies only to participating layers; dormant definitions remain authored data.
     const auto lamp = MakeDivergentLamp(*scene.light_source_.lamp_);
+    const auto& params = *scene.light_source_.lamp_;
+    if (params.footprint_ || params.snow_ || params.integrate_entry_) {
+      LOG_VERBOSE("Lamp options: crystal_xy={} snow_reflection={} integrate_entry={}", params.footprint_.has_value(),
+                  params.snow_.has_value(), params.integrate_entry_);
+    }
     for (size_t layer_index = 0; layer_index < scene.ActiveLayerCount(); ++layer_index) {
       const auto& layer = scene.ms_[layer_index];
       for (size_t entry_index = 0; entry_index < layer.setting_.size(); ++entry_index) {
@@ -399,7 +404,11 @@ SceneConfig ParseSceneConfig(const nlohmann::json& j_scene, const ConfigManager&
         if (*error != '\0') {
           throw std::invalid_argument(std::string("lamp orientation: ") + error + location);
         }
-        if (divergent::SelectSampler(lamp, DivergentOrientationSupport(axis)) == divergent::Sampler::kUnsupported) {
+        const auto support = DivergentOrientationSupport(axis);
+        if (scene.light_source_.lamp_->snow_ && (support.zenith_width == 0 || support.roll_width == 0)) {
+          throw std::invalid_argument("snow_reflection requires continuous zenith and roll" + location);
+        }
+        if (divergent::SelectSampler(lamp, support) == divergent::Sampler::kUnsupported) {
           throw std::invalid_argument(std::string("lamp orientation unsupported: azimuth must be continuous; "
                                                   "near-overhead lamps require free zenith and roll") +
                                       location);

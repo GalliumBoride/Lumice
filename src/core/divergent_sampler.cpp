@@ -48,16 +48,17 @@ float OpenUniform(RandomNumberGenerator& rng) {
 
 DivergentEventSampler::DivergentEventSampler(const LampParam& lamp, const AxisDistribution& axis)
     : lamp_(MakeDivergentLamp(lamp)), beam_(MakeDivergentBeam(lamp)), medium_(MakeDivergentMedium(lamp)),
-      kind_(divergent::SelectSampler(lamp_, DivergentOrientationSupport(axis))), proposal_axis_(axis),
-      density_(PreparedDensity(axis)) {
+      support_(DivergentOrientationSupport(axis)), kind_(divergent::SelectSampler(lamp_, support_)),
+      proposal_axis_(axis), density_(PreparedDensity(axis)) {
   ValidateLamp(lamp);
-  if (kind_ == divergent::Sampler::kUnsupported) {
+  if (kind_ == divergent::Sampler::kUnsupported ||
+      (lamp.snow_ && (support_.zenith_width == 0 || support_.roll_width == 0))) {
     throw std::invalid_argument("unsupported divergent orientation law");
   }
   // Only azimuth is integrated by closure. Retain the sampled latitude fold sheet
   // so a nonuniform azimuth is evaluated conditional on that sheet, including +pi.
   proposal_axis_.azimuth_dist = { DistributionType::kUniform, 0, 360 };
-  if (kind_ == divergent::Sampler::kPose &&
+  if ((kind_ == divergent::Sampler::kPose || lamp.snow_) &&
       lat_path::SelectLatPath(proposal_axis_).kind == lat_path::LatPathKind::kLutInverseCdf) {
     lat_lut_ = GetSharedLatLut(proposal_axis_.latitude_dist);
   }
@@ -66,13 +67,25 @@ DivergentEventSampler::DivergentEventSampler(const LampParam& lamp, const AxisDi
 DivergentEventSampler::Samples DivergentEventSampler::Sample(divergent::Event event, RandomNumberGenerator& rng) const {
   Samples result;
   // Keep angular support boundaries on the compensated path.
-  const bool allow_native = !beam_.enabled && !density_.ReadsAzimuth();
+  const bool allow_native =
+      !beam_.enabled && !density_.ReadsAzimuth() && !medium_.crystals.enabled && !medium_.snow.enabled;
   event.weight /= kReuse;
   for (int reuse = 0; reuse < kReuse; ++reuse) {
-    if (kind_ == divergent::Sampler::kToroid) {
-      const auto point = divergent::SampleLamp(lamp_, OpenUniform(rng), OpenUniform(rng), OpenUniform(rng));
+    auto lamp = lamp_;
+    auto sample = event;
+    auto kind = kind_;
+    if (medium_.snow.enabled) {
+      const auto origin = divergent::SampleLamp(lamp_, OpenUniform(rng), OpenUniform(rng), OpenUniform(rng));
+      sample.weight *= divergent::SnowLight(lamp_, beam_, medium_, origin, OpenUniform(rng), OpenUniform(rng), lamp);
+      if (!(sample.weight > 0)) {
+        continue;
+      }
+      kind = divergent::SelectSampler(lamp, support_);
+    }
+    if (kind == divergent::Sampler::kToroid) {
+      const auto point = divergent::SampleLamp(lamp, OpenUniform(rng), OpenUniform(rng), OpenUniform(rng));
       divergent::Placement p{};
-      if (divergent::SampleToroid(lamp_, beam_, medium_, point, event, OpenUniform(rng), OpenUniform(rng), p) !=
+      if (divergent::SampleToroid(lamp, beam_, medium_, point, sample, OpenUniform(rng), OpenUniform(rng), p) !=
           divergent::Status::kOk) {
         continue;
       }
@@ -93,15 +106,15 @@ DivergentEventSampler::Samples DivergentEventSampler::Sample(divergent::Event ev
       divergent::Mat3 pose{};
       std::copy_n(rotation.GetMat(), 9, pose.m);
       // Preserve the three draws in the same argument positions, even on retry.
-      const auto roots = lamp_.radius > 0 ?
-                             divergent::PlaceCpuPose(lamp_, event, pose, angles[0], medium_, allow_native,
+      const auto roots = lamp.radius > 0 ?
+                             divergent::PlaceCpuPose(lamp, sample, pose, angles[0], medium_, allow_native,
                                                      OpenUniform(rng), OpenUniform(rng), OpenUniform(rng)) :
-                             divergent::PlaceCpuPose(lamp_, event, pose, angles[0], medium_, allow_native);
+                             divergent::PlaceCpuPose(lamp, sample, pose, angles[0], medium_, allow_native);
       for (int i = 0; i < roots.count; ++i) {
         auto p = roots.roots[i];
         const float az_density =
             static_cast<float>(density_.AzimuthFactor(roots.azimuth[i], flip).value / math::kTwoPi);
-        p.weight = divergent::PoseWeight(lamp_, beam_, medium_, p, az_density);
+        p.weight = divergent::PoseWeight(lamp, beam_, medium_, p, az_density);
         if (p.weight > 0) {
           result.placements[result.count++] = p;
         }
@@ -129,7 +142,8 @@ divergent::DeviceParams MakeDeviceDivergentParams(const LampParam& lamp, const A
            DivergentOrientationSupport(axis),
            { convert(axis.azimuth_dist), convert(axis.latitude_dist), convert(axis.roll_dist),
              static_cast<float>(density.LatitudeNormalizer()) },
-           proposal };
+           proposal,
+           0u };
 }
 
 }  // namespace lumice

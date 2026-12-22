@@ -58,6 +58,30 @@ TEST(LightGeometryApi, VersionZeroInitializationAndLosslessJsonRoundTrip) {
   EXPECT_EQ(SceneRoot(restored.get()), SceneRoot(scene.get()));
 }
 
+TEST(LightGeometryApi, JsonLampOptionsSurviveFileCodecAndGeometryEdit) {
+  auto original = MakeScene();
+  auto geometry = LampGeometry();
+  ASSERT_EQ(LUMICE_SceneSetLightGeometry(original.get(), &geometry), LUMICE_OK);
+  auto root = SceneRoot(original.get());
+  auto& lamp = root["scene"]["light_source"];
+  lamp["integrate_entry"] = true;
+  lamp["crystal_xy"] = { { "x_min", 0 }, { "x_max", 10 }, { "y_min", -4 }, { "y_max", 4 } };
+  lamp["snow_reflection"] = lamp["crystal_xy"];
+  lamp["snow_reflection"]["albedo"] = .8;
+  lamp["snow_reflection"]["z"] = -1;
+  LUMICE_Scene* raw = nullptr;
+  ASSERT_EQ(LUMICE_SceneFromJson(root.dump().c_str(), &raw), LUMICE_OK);
+  ScenePtr scene(raw, &LUMICE_SceneDestroy);
+  EXPECT_EQ(SceneRoot(scene.get()), root);
+  geometry.u.lamp.altitude = -80;
+  EXPECT_EQ(LUMICE_SceneSetLightGeometry(scene.get(), &geometry), LUMICE_ERR_INVALID_VALUE);
+  EXPECT_EQ(SceneRoot(scene.get()), root);
+  geometry.u.lamp.altitude = 12;
+  ASSERT_EQ(LUMICE_SceneSetLightGeometry(scene.get(), &geometry), LUMICE_OK);
+  lamp["altitude"] = 12;
+  EXPECT_EQ(SceneRoot(scene.get()), root);
+}
+
 TEST(LightGeometryApi, GeometryAndEitherSpectrumSetterCommuteAndAreIdempotent) {
   const LUMICE_SpectrumEntry entries[] = { { 450, 0.3f }, { 610, 0.7f } };
   const auto geometry = LampGeometry();

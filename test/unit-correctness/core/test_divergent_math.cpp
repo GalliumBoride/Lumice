@@ -426,6 +426,28 @@ TEST(DivergentMath, FiniteSphereArcsineImportanceAgainstFrozenBandSum) {
   }
 }
 
+TEST(DivergentMath, SpatialPopulationAndOneBounceSnowRetainWorldGeometry) {
+  dv::Medium medium{};
+  medium.crystals = { 1, 1, 3, -2, 2 };
+  const dv::Vec3 sky{ 1, 0, 0 };
+  EXPECT_EQ(dv::SpatialWeight(kLamp, {}, medium, sky, sky, 1, 2), 1);
+  EXPECT_EQ(dv::SpatialWeight(kLamp, {}, medium, sky, sky, 1, 4), 0);
+  EXPECT_EQ(dv::SpatialWeight(kLamp, {}, medium, { 0, 1, 0 }, sky, 1, 2), 0);
+  medium.snow = { 1, 7, 9, -1, 1 };
+  medium.snow_z = -1;
+  medium.albedo = .8f;
+  medium.extinction = .05f;
+  dv::Lamp ground{};
+  const float weight = dv::SnowLight(kLamp, {}, medium, kLamp.center, .5f, .5f, ground);
+  // Four square units directly beneath the lamp. Distance 4, normal incidence.
+  EXPECT_NEAR(weight, .8 * 4 / (16 * 3.141592653589793) * std::exp(-.2), 1e-7);
+  EXPECT_NEAR(dv::SpatialWeight(ground, {}, medium, sky, { 0, 0, .6f }, 3, 2), .6 * std::exp(-.25), 1e-7);
+  EXPECT_EQ(dv::SpatialWeight(ground, {}, medium, sky, { 0, 0, -1 }, 3, 2), 0);
+  EXPECT_EQ(dv::SnowLight(kLamp, { 1, .5f, 3, 0 }, medium, kLamp.center, .5f, .5f, ground), 0);
+  medium.albedo = 0;
+  EXPECT_EQ(dv::SnowLight(kLamp, {}, medium, kLamp.center, .5f, .5f, ground), 0);
+}
+
 TEST(DivergentMath, OverheadAndSpatialClippingAgainstBandSum) {
   const dv::Beam beam{ 1, 1.7f, .8f, .5f };
   const dv::Medium medium{ 12, 1, -3, 1, 6, .07f };
@@ -896,6 +918,47 @@ TEST(DivergentMath, CpuPoseRetriesCancellationBeforeRejectingEitherLength) {
       EXPECT_EQ(actual.roots[i].weight, reference.roots[i].weight);
     }
   }
+}
+
+
+TEST(DivergentMath, RollGuideCoversInteriorExtremaAndReweightsTheFullCircle) {
+  // Both endpoints have height 0.6, but the normalized midpoint is the pole.
+  EXPECT_TRUE(dv::RollArcOverlaps({ 0, 0, 1 }, { -.8f, 0, .6f }, { .8f, 0, .6f }, { .6f, 0, .8f }, { .6f, 0, -.8f },
+                                  .95f, 1.f));
+  EXPECT_TRUE(dv::RollArcOverlaps({ 0, 0, -1 }, { -.8f, 0, .6f }, { .8f, 0, .6f }, { .6f, 0, .8f }, { .6f, 0, -.8f },
+                                  -1.f, -.95f));
+  dv::DeviceParams p{};
+  p.lamp = { { 10, 0, 1 }, .1f };
+  p.density.roll.type = p.density.azimuth.type = p.proposal.roll_type = lm_pcg::kDistUniform;
+  p.density.roll.spread = p.density.azimuth.spread = p.proposal.roll_std_rad = static_cast<float>(2 * kPi);
+  const dv::Event event{ { 1, 0, 0 }, { 0, 1, 0 }, 1 };
+  constexpr uint32_t kTrials = 262144;
+  double total = 0, first = 0, second = 0;
+  uint32_t guided = 0;
+  for (uint32_t j = 0; j < kTrials; ++j) {
+    lm_pcg::PcgStream rng{ 371u, j, 0u };
+    const bool flip = (j & 1u) != 0;
+    float roll = (lm_pcg::pcg_uniform(rng) - .5f) * p.proposal.roll_std_rad + (flip ? static_cast<float>(kPi) : 0);
+    const float weight = dv::GuideUniformPoseRoll(p, event, 0, flip, rng, roll);
+    guided += weight != 1.f;
+    total += weight;
+    first += weight * std::cos(roll);
+    second += weight * std::cos(roll) * std::cos(roll);
+  }
+  // Worst case inverse weight is 8. Test angular moments, not just total power.
+  EXPECT_GT(guided, kTrials / 2);
+  EXPECT_NEAR(total / kTrials, 1., .025);
+  EXPECT_NEAR(first / kTrials, 0., .025);
+  EXPECT_NEAR(second / kTrials, .5, .025);
+
+  lm_pcg::PcgStream rng{ 37u, 0u, 1u };
+  float roll = .3f;
+  const dv::Event back{ { 1, 0, 0 }, { -1, 0, 0 }, 1 };
+  EXPECT_EQ(dv::GuideUniformPoseRoll(p, back, 0, false, rng, roll), 1.f);
+  p.density.roll.spread *= .5f;
+  EXPECT_EQ(dv::GuideUniformPoseRoll(p, event, 0, false, rng, roll), 1.f);
+  EXPECT_EQ(roll, .3f);
+  EXPECT_EQ(rng.slot, 1u);
 }
 
 TEST(DivergentMath, DispatchAndDegeneraciesAreExplicit) {

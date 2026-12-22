@@ -370,6 +370,36 @@ provenance readable; full technical coverage and numerical evidence stay in
 Diagnostics. Selecting an arc or fiber node reveals its crystal/ray; pending
 node details are labeled as loading rather than displaying stale optics.
 
+### Grazing limits in the sky view
+
+With **Arc Curves** enabled, select a refracting Sun path with two free axes
+(for example Column or Lowitz). Open **Layers** on the Analyze canvas or
+**Overlays** in the Inspector. Both switches default off.
+
+| Layer | Color | Physical limit |
+| --- | --- | --- |
+| Entry Grazing | Mint | Incident sunlight runs parallel to the entry face. |
+| Exit Grazing | Orange | Refraction out of the crystal reaches the tangent direction. |
+
+For a regular Column prism at solar altitude 20°, try **3-1-5-8-2**.
+Hover the mint or orange line to see the path, face and one-based step.
+For parallel slabs the entry switch controls the shared limit.
+
+These reference-index contours allow partial reflection and use infinite
+face planes. A line can extend beyond the bright region. Add **Corridor Walls**
+to compare the finite crystal and **Density** to see where the path contributes.
+**TIR Arcs** marks the transition between partial and total reflection.
+
+Enabling either switch requests both families on the worker. Later switches
+reuse the same path and orientation result. The lines have hover labels only
+and leave picking and profiles unchanged. Diagnostics reports the sampling
+budget and unresolved cells. Small loops and tangencies may be missed.
+
+Changing the standard deviation at fixed mean leaves the ideal caustic,
+grazing and critical-angle references fixed. Transmission, projected aperture
+and ray directions may vary asymmetrically around the reference. Blur Band
+linearizes the local response. A Gaussian has no sharp cutoff.
+
 ## Layout and display lifetimes
 
 **TIR Markers** is a display-only preference, off by default and shared by the

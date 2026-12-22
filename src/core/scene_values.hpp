@@ -1,6 +1,7 @@
 #ifndef LUMICE_CORE_SCENE_VALUES_HPP_
 #define LUMICE_CORE_SCENE_VALUES_HPP_
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <variant>
@@ -36,6 +37,17 @@ struct LampBeam {
   float azimuth_{};     // Degrees, 0 towards observer, +90 to observer's right
 };
 
+struct LampFootprint {
+  float x_min, x_max, y_min, y_max;
+};
+struct LampSnow {
+  LampFootprint patch;
+  float z, albedo;
+};
+
+// Air-side tangent coordinates (z,t) in the entrance face frame. Proposal only.
+using LampSeeds = std::vector<std::array<float, 2>>;
+
 struct LampParam {
   float altitude_{};            // Degrees
   float azimuth_{};             // Degrees
@@ -44,8 +56,13 @@ struct LampParam {
   float range_{};               // Observer-centered medium radius, 0 = unbounded
   std::optional<float> z_min_;  // Observer-relative heights
   std::optional<float> z_max_;
-  float extinction_{};            // Inverse length
-  std::optional<LampBeam> beam_;  // Absent = omnidirectional
+  float extinction_{};                      // Inverse length
+  std::optional<LampBeam> beam_;            // Absent = omnidirectional
+  std::optional<LampFootprint> footprint_;  // Crystal population in world coordinates, combined with z_min/z_max.
+  std::optional<LampSnow> snow_;            // Reflected component only, for linear scene composition.
+  bool integrate_entry_ = false;
+  bool guide_direction_ = false;
+  LampSeeds direction_seeds_;
 };
 
 // Solver participation is independent of the stored document's layer topology.

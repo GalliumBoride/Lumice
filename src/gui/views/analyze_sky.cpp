@@ -33,6 +33,63 @@ struct SkyProjection {
   }
 };
 
+void DrawGrazing(const InspectorFrame& frame, const SkyProjection& project, comp::PickRequest pick,
+                 comp::CanvasTooltip& hover) {
+  auto* ink = ImGui::GetWindowDrawList();
+  std::vector<ImVec2> strip;
+  for (const auto& line : frame.data.grazing->lines) {
+    const auto style = std::find_if(std::begin(kGrazingStyles), std::end(kGrazingStyles),
+                                    [&](const auto& s) { return s.kind == line.kind; });
+    if (style == std::end(kGrazingStyles) || !frame.display.grazing[style - kGrazingStyles]) {
+      continue;
+    }
+    std::string label;
+    if (pick.hovered) {
+      std::string word;
+      const auto& faces = frame.model.Curves().members[line.member].faces;
+      for (int face : faces) {
+        word += (word.empty() ? "" : "-") + std::to_string(face);
+      }
+      label = std::string(style->label) + " / " + word;
+      label +=
+          " / step " + std::to_string(line.step + 1) + " (F" + std::to_string(faces[line.step]) + ") / infinite faces";
+    }
+    const auto flush = [&] {
+      if (strip.size() >= 2) {
+        ink->AddPolyline(strip.data(), static_cast<int>(strip.size()), style->ink, ImDrawFlags_None, UiPx(1.6));
+      }
+      strip.clear();
+    };
+    bool collapsed = line.sky.size() > 1;
+    for (const auto& sky : line.sky) {
+      const auto b = project(sky.data());
+      if (!strip.empty() && !project.Connected(strip.back(), b)) {
+        collapsed = false;
+        flush();
+      }
+      if (!Finite(b)) {
+        collapsed = false;
+        continue;
+      }
+      if (!strip.empty()) {
+        const auto a = strip.back();
+        if (pick.hovered) {
+          hover.Consider(pick.position, a, b, label, 0, UiPx(5));
+        }
+        if (std::hypot(a.x - b.x, a.y - b.y) < UiPx(.1)) {
+          continue;
+        }
+        collapsed = false;
+      }
+      strip.push_back(b);
+    }
+    if (collapsed && strip.size() == 1) {
+      ink->AddCircle(strip.front(), UiPx(3), style->ink, 0, UiPx(1.5));
+    }
+    flush();
+  }
+}
+
 void BoundarySide(const presenter::BoundaryPiece& piece, int node, const SkyProjection& project, comp::PickRequest pick,
                   comp::CanvasTooltip& hover) {
   if (node < 0 || node >= static_cast<int>(piece.nodes.size())) {
@@ -328,12 +385,19 @@ void DrawAnalyzeSky(const InspectorFrame& frame, const LUMICE_AnnotationView& vi
   std::optional<comp::NodeHit> hit;
   comp::CanvasTooltip hover;
   comp::CurvePickState candidates;
-  if (show_arc_curves && !frame.model.Curves().boundaries.empty()) {
+  const bool grazing = show_arc_curves && frame.display.ShowGrazing() && frame.model.Curves().dimension == 2 &&
+                       frame.input.faces.size() >= 2;
+  if (grazing && frame.data.grazing) {
+    DrawGrazing(frame, project, pick, hover);
+  }
+  if (show_arc_curves && (!frame.model.Curves().boundaries.empty() || grazing)) {
     ImVec2 position(rect.min.x + UiPx(8), rect.min.y + UiPx(8));
     const auto text_color = ImGui::GetColorU32(ImGuiCol_Text);
     const auto legend = [&](const char* label, ImU32 color, int pattern) {
       const float y = position.y + ImGui::GetTextLineHeight() / 2;
-      if (pattern == 2) {
+      if (pattern == 3) {
+        ink->AddLine({ position.x, y }, { position.x + UiPx(16), y }, color, UiPx(1.6));
+      } else if (pattern == 2) {
         ink->AddQuad({ position.x + UiPx(8), y - UiPx(3) }, { position.x + UiPx(11), y },
                      { position.x + UiPx(8), y + UiPx(3) }, { position.x + UiPx(5), y }, color);
       } else {
@@ -357,6 +421,24 @@ void DrawAnalyzeSky(const InspectorFrame& frame, const LUMICE_AnnotationView& vi
     }
     if (frame.display.tir_markers) {
       legend("TIR Markers (onsets)", viz::kArc, 2);
+    }
+    if (grazing) {
+      for (size_t i = 0; i < frame.display.grazing.size(); ++i) {
+        if (!frame.display.grazing[i]) {
+          continue;
+        }
+        const auto& style = kGrazingStyles[i];
+        std::string label = style.label;
+        if (!frame.data.grazing) {
+          label += frame.busy ? " (pending)" : " (unavailable)";
+        } else if (frame.data.grazing->incomplete) {
+          label += " (incomplete)";
+        } else if (std::none_of(frame.data.grazing->lines.begin(), frame.data.grazing->lines.end(),
+                                [&](const auto& line) { return line.kind == style.kind; })) {
+          label += " (none sampled)";
+        }
+        legend(label.c_str(), style.ink, 3);
+      }
     }
   }
   // Walls have no source hits, list entries, step/face labels or independent cursor.

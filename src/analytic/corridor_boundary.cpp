@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "analytic/caustic_internal.hpp"
+#include "analytic/dp_boundary.hpp"
 
 namespace lumice::analytic {
 namespace {
@@ -35,10 +36,31 @@ struct Edge {
 class Tracer {
  public:
   Tracer(const FaceNormalTable& table, const FacePolygonTable& polygons, const int* slots, int count, double index,
-         const double* sun, const PoseManifold& manifold, const BoundaryOptions& options, BoundaryTrace& output)
+         const double* sun, const PoseManifold& manifold, const BoundaryOptions& options, BoundaryTrace& output,
+         bool grazing)
       : field_(table, polygons, slots, count, index), corridor_(table, polygons, slots, count), sun_(sun),
-        manifold_(manifold), options_(options), output_(output), length_scale_(polygons.min_edge_length) {
+        manifold_(manifold), options_(options), output_(output), length_scale_(polygons.min_edge_length),
+        grazing_(grazing), critical_cos_(std::sqrt(1 - 1 / (index * index))) {
     manifold.FreeAxes(axes_);
+    if (grazing_) {
+      const CausticContinuationParams params;
+      const caustic_detail::Context2D context(table, slots, count, index, sun, manifold, axes_[0], axes_[1], params);
+      exact_slab_ = context.exact_slab;
+      double normals[kMaxFaceCount][3];
+      IncidenceNormals(table, slots, count, normals);
+      for (int step = 2; step < count - 1; ++step) {
+        for (int prev = 1; prev < step; ++prev) {
+          double sum[3];
+          for (int i = 0; i < 3; ++i) {
+            sum[i] = normals[step][i] + normals[prev][i];
+          }
+          constexpr double kNoise = 64 * std::numeric_limits<double>::epsilon();
+          if (so3::Norm3(sum) <= kNoise) {
+            opposed_gates_ = true;  // No open path can have both incidences positive.
+          }
+        }
+      }
+    }
   }
 
   bool Running() {
@@ -77,6 +99,13 @@ class Tracer {
     double pose[9];
     EulerPose(param[0], param[1], param[2], pose);
     WorldToBody(pose, sun_, s.u);
+    if (grazing_) {
+      // The signed incidence cosines continue smoothly through failed gates.
+      // In particular, an invalid exit can still bracket a grazing limit.
+      field_.DomainMarginsAt(s.u, s.d);
+      s.available = true;
+      return s;
+    }
     const auto optical = field_.SampleOptical(s.u);
     std::copy_n(optical.margins, optical.margin_count, s.d);
     s.optical = optical.v_p;
@@ -89,8 +118,17 @@ class Tracer {
     return s;
   }
 
-  double Value(const Sample& s, int feature) const { return feature == 0 ? s.g : s.d[2 * feature + 1]; }
-  double Scale(int feature) const { return feature == 0 ? length_scale_ : 1.0; }
+  bool Wall(int feature) const { return !grazing_ && feature == 0; }
+  int MarginIndex(int feature) const { return grazing_ ? 2 * feature : 2 * feature + 1; }
+  double Value(const Sample& s, int feature) const {
+    if (Wall(feature)) {
+      return s.g;
+    }
+    // Use the outward exit cosine, so the backward Snell root never forms an arc.
+    const bool exit = grazing_ && feature == field_.SlotCount() - 1;
+    return s.d[MarginIndex(feature)] - (exit ? critical_cos_ : 0.0);
+  }
+  double Scale(int feature) const { return Wall(feature) ? length_scale_ : 1.0; }
   int Sign(double value, int feature) const {
     // A roundoff band in the scalar's units, not an area or display threshold.
     const double noise = 64 * std::numeric_limits<double>::epsilon() * Scale(feature);
@@ -122,7 +160,7 @@ class Tracer {
     J u[3];
     WorldToBody(pose, sun, u);
     double ambient[3];
-    if (feature == 0) {
+    if (Wall(feature)) {
       const double incident[] = { -s.u[0], -s.u[1], -s.u[2] };
       const double g = corridor_.OverlapMargin(incident, field_.RefractiveIndex(), ambient);
       ++output_.coverage.corridor_evaluations;
@@ -135,7 +173,7 @@ class Tracer {
     } else {
       MarginJet jet;
       field_.MarginsWithGradient(s.u, &jet);
-      std::copy_n(jet.gradient[2 * feature + 1], 3, ambient);
+      std::copy_n(jet.gradient[MarginIndex(feature)], 3, ambient);
     }
     for (int j = 0; j < 2; ++j) {
       grad[j] = 0;
@@ -201,6 +239,16 @@ class Tracer {
   }
 
   bool Admitted(const Sample& s, int feature) const {
+    if (grazing_) {
+      // For n>1 the entry Snell discriminant is positive. On a certified slab
+      // exit is the inverse of entry; their grazing loci coincide.
+      for (int step = 0; step < field_.SlotCount() - (exact_slab_ ? 1 : 0); ++step) {
+        if (step != feature && !(Value(s, step) >= 0)) {
+          return false;
+        }
+      }
+      return s.available;
+    }
     return s.available && s.optical && std::isfinite(s.g) && (feature == 0 || s.g > 0);
   }
   BoundaryEnd Rejection(const Sample& s, int feature) const {
@@ -216,12 +264,41 @@ class Tracer {
     return output_.status == BoundaryStatus::kDeadline ? BoundaryEnd::kDeadline : BoundaryEnd::kBudget;
   }
 
-  // A geometric locus point is never replaced by an adjacent open representative ray.
-  bool Node(const Sample& s, int feature, BoundaryNode* out) {
-    double grad[2];
-    if (!Gradient(s, feature, grad)) {
+  bool GrazingNode(const Sample& s, int feature, PoseCurveNode& p) const {
+    EulerPose(p.param[0], p.param[1], p.param[2], p.pose);
+    std::copy_n(s.u, 3, p.u);
+    const double incident[] = { -s.u[0], -s.u[1], -s.u[2] };
+    const double identity[] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    double segments[3 * (kMaxFaceCount + 1)], factors[kMaxFaceCount], outgoing[3];
+    PathOutputs detail{ {}, 0.0, segments, factors };
+    const int last = field_.SlotCount() - 1;
+    TracePathChain<double, ChainEvaluation::kEvaluateAll>(
+        field_.table(), field_.slots(), field_.SlotCount(), field_.RefractiveIndex(), incident, identity, outgoing,
+        &detail, nullptr, nullptr, exact_slab_ ? field_.fold().fold_matrix : nullptr);
+    if (feature == last || (!exact_slab_ && s.d[2 * last + 1] <= 0)) {
+      // At exit grazing the square root vanishes. Project the final internal
+      // segment into the face even when the numerical root lies just outside.
+      const double* normal = field_.table().normal[field_.slots()[last]];
+      const double* inside = segments + 3 * last;
+      const double cosine = so3::Dot3(inside, normal);
+      for (int i = 0; i < 3; ++i) {
+        outgoing[i] = inside[i] - cosine * normal[i];
+      }
+    }
+    const double length = so3::Norm3(outgoing);
+    if (!std::isfinite(length) || !(length > 0)) {
       return false;
     }
+    for (double& x : outgoing) {
+      x = -x / length;  // the sky points opposite to propagation
+    }
+    BodyToWorld(p.pose, outgoing, p.sky);
+    p.sigma1 = p.sigma2 = p.sky_speed = kNan;
+    return true;
+  }
+
+  // A geometric locus point is never replaced by an adjacent open representative ray.
+  bool Node(const Sample& s, int feature, BoundaryNode* out) {
     auto& n = *out;
     std::copy_n(s.q, 2, n.q);
     n.residual = Value(s, feature);
@@ -232,6 +309,13 @@ class Tracer {
     }
     p.param[axes_[0]] = s.q[0];
     p.param[axes_[1]] = s.q[1];
+    if (grazing_) {
+      return GrazingNode(s, feature, p);
+    }
+    double grad[2];
+    if (!Gradient(s, feature, grad)) {
+      return false;
+    }
     // Reuse the existing exact-slab-aware projection and angular derivatives.
     CausticContinuationParams params;
     caustic_detail::Context2D context(field_.table(), field_.slots(), field_.SlotCount(), field_.RefractiveIndex(),
@@ -324,9 +408,13 @@ class Tracer {
       return;
     }
     BoundaryArc arc;
-    arc.kind = feature == 0 ? BoundaryKind::kCorridorWall : BoundaryKind::kInternalTir;
-    arc.step = feature == 0 ? -1 : feature;
-    arc.face = feature == 0 ? -1 : field_.table().face_number[field_.slots()[feature]];
+    if (grazing_) {
+      arc.kind = feature == 0 ? BoundaryKind::kEntryGrazing : BoundaryKind::kExitGrazing;
+    } else {
+      arc.kind = Wall(feature) ? BoundaryKind::kCorridorWall : BoundaryKind::kInternalTir;
+    }
+    arc.step = Wall(feature) ? -1 : feature;
+    arc.face = Wall(feature) ? -1 : field_.table().face_number[field_.slots()[feature]];
     arc.branch = branch;
     arc.ends[0] = start;
     arc.ends[1] = end;
@@ -448,6 +536,9 @@ class Tracer {
   }
 
   void Run() {
+    if (!Running() || opposed_gates_) {
+      return;
+    }
     const int n = options_.grid_n;
     std::vector<Sample> grid;
     grid.reserve(std::min(static_cast<size_t>(n) * n, static_cast<size_t>(options_.max_evaluations)));
@@ -461,7 +552,10 @@ class Tracer {
       return;
     }
     int branch = 0;
-    for (int feature = 0; feature < field_.SlotCount() - 1 && Running(); ++feature) {
+    // Interior incidences still gate the path but are not traced as contours.
+    const int features = grazing_ ? (exact_slab_ ? 1 : 2) : field_.SlotCount() - 1;
+    for (int i_feature = 0; i_feature < features && Running(); ++i_feature) {
+      const int feature = grazing_ && i_feature == 1 ? field_.SlotCount() - 1 : i_feature;
       std::vector<Vertex> vertices;
       std::vector<Edge> edges;
       std::map<std::pair<int, int>, int> roots;
@@ -493,7 +587,7 @@ class Tracer {
         for (int id : ids) {
           any_optical |= grid[id].optical;
         }
-        if (!any_optical) {
+        if (!grazing_ && !any_optical) {
           return;
         }
         std::array<int, 3> signs;
@@ -507,7 +601,9 @@ class Tracer {
           signs[k] = Sign(value, feature);
           zeros += signs[k] == 0;
         }
-        if (zeros >= 2) {
+        // For an aligned grazing edge the negative-side triangle owns both
+        // roots. A zero plateau still has no unique contour.
+        if (zeros >= (grazing_ ? 3 : 2)) {
           ++output_.coverage.degenerate_cells;
           return;  // zero platforms/edges are not ordinary curves
         }
@@ -601,14 +697,16 @@ class Tracer {
   const BoundaryOptions& options_;
   BoundaryTrace& output_;
   double length_scale_;
+  bool grazing_;
+  double critical_cos_;
+  bool exact_slab_ = false;
+  bool opposed_gates_ = false;
   int axes_[3]{};
 };
 
-}  // namespace
-
-BoundaryTrace TraceCorridorBoundaries(const FaceNormalTable& normals, const FacePolygonTable& polygons,
-                                      const int* slots, int slot_count, double refractive_index, const double sun[3],
-                                      const PoseManifold& manifold, const BoundaryOptions& options) {
+BoundaryTrace TraceBoundaries(const FaceNormalTable& normals, const FacePolygonTable& polygons, const int* slots,
+                              int slot_count, double refractive_index, const double sun[3],
+                              const PoseManifold& manifold, const BoundaryOptions& options, bool grazing) {
   BoundaryTrace result;
   if (!slots || !sun || slot_count < 2 || slot_count > kMaxFaceCount || !manifold.IsValid() ||
       manifold.Dimension() != 2 || !std::isfinite(refractive_index) || refractive_index <= 1 ||
@@ -626,9 +724,23 @@ BoundaryTrace TraceCorridorBoundaries(const FaceNormalTable& normals, const Face
   }
   result.status = BoundaryStatus::kSampled;
   result.coverage.grid_n = options.grid_n;
-  Tracer tracer(normals, polygons, slots, slot_count, refractive_index, sun, manifold, options, result);
+  Tracer tracer(normals, polygons, slots, slot_count, refractive_index, sun, manifold, options, result, grazing);
   tracer.Run();
   return result;
+}
+
+}  // namespace
+
+BoundaryTrace TraceCorridorBoundaries(const FaceNormalTable& normals, const FacePolygonTable& polygons,
+                                      const int* slots, int slot_count, double refractive_index, const double sun[3],
+                                      const PoseManifold& manifold, const BoundaryOptions& options) {
+  return TraceBoundaries(normals, polygons, slots, slot_count, refractive_index, sun, manifold, options, false);
+}
+
+BoundaryTrace TraceGrazingBoundaries(const FaceNormalTable& normals, const FacePolygonTable& polygons, const int* slots,
+                                     int slot_count, double refractive_index, const double sun[3],
+                                     const PoseManifold& manifold, const BoundaryOptions& options) {
+  return TraceBoundaries(normals, polygons, slots, slot_count, refractive_index, sun, manifold, options, true);
 }
 
 }  // namespace lumice::analytic

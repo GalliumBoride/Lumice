@@ -319,10 +319,32 @@ LUMICE_ErrorCode LUMICE_SceneAddColorClass(LUMICE_Scene* scene, const LUMICE_Col
 
 
 // ---------- Scalar / whole-group settings: Set* ----------
+// The experimental finite-distance fields are JSON-only. JsonToLightGeometry
+// already validates them with the engine decoder. Preserve them through the
+// fixed-size geometry codec without changing the public C struct layout.
+static void CopyLampOptions(const nlohmann::json& source, nlohmann::json& destination) {
+  if (destination.at("type") != "lamp" || source.at("type") != "lamp") {
+    return;
+  }
+  for (const auto* key : { "crystal_xy", "snow_reflection", "integrate_entry", "guide_direction", "direction_seeds" }) {
+    if (source.contains(key)) {
+      destination[key] = source.at(key);
+    }
+  }
+}
+
 static LUMICE_ErrorCode SetSceneLightGeometry(LUMICE_Scene* scene, const LUMICE_LightGeometry& geometry) {
   try {
     auto next = LightGeometryToJson(geometry);
-    next["spectrum"] = scene->root.at("scene").at("light_source").at("spectrum");
+    const auto& current = scene->root.at("scene").at("light_source");
+    next["spectrum"] = current.at("spectrum");
+    CopyLampOptions(current, next);
+    if (next.contains("snow_reflection")) {
+      LUMICE_LightGeometry checked{};
+      if (JsonToLightGeometry(next, &checked) != LUMICE_OK) {
+        return LUMICE_ERR_INVALID_VALUE;
+      }
+    }
     scene->root["scene"]["light_source"] = std::move(next);
     return LUMICE_OK;
   } catch (const std::exception&) {
@@ -766,6 +788,7 @@ static LUMICE_ErrorCode JsonToScene(const nlohmann::json& root, LUMICE_Scene** o
   try {
     auto scene = std::make_unique<LUMICE_Scene_>();
     scene->root = ConfigToJson(*tmp);
+    CopyLampOptions(root.at("scene").at("light_source"), scene->root.at("scene").at("light_source"));
     *out_scene = scene.release();
   } catch (const std::exception& e) {
     LOG_ERROR("LUMICE_SceneFromJson: failed to re-encode parsed config: {}", e.what());

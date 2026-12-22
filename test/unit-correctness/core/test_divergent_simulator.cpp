@@ -184,6 +184,32 @@ TEST(DivergentSimulator, DirectedLampUsesFreshRootsForEachSpectrumEntryAndCharge
   EXPECT_EQ(red.stochastic_orientation_sample_count_, exits * lumice::DivergentEventSampler::kReuse);
 }
 
+TEST(DivergentSimulator, GuidedLampEntryKeepsLiteralAndIsotropicPlacementMass) {
+  auto scene = MakeLampScene();
+  scene.ray_num_ = 4096;
+  auto& lamp = *scene.light_source_.lamp_;
+  lamp.integrate_entry_ = true;
+  lamp.guide_direction_ = true;
+  auto& filter = scene.ms_[0].setting_[0].filter_;
+  filter.action_ = lumice::FilterConfig::kFilterIn;
+  filter.symmetry_ = lumice::FilterConfig::kSymNone;
+  auto check = [&](const std::vector<lumice::IdType>& literal) {
+    filter.param_ = lumice::SimpleFilterParam{ lumice::RaypathFilterParam{ literal } };
+    const auto result = RunLamp(scene, true);
+    ASSERT_EQ(result.batches.size(), 1u);
+    const auto& data = result.batches.front();
+    EXPECT_EQ(data.root_ray_count_, scene.ray_num_);
+    EXPECT_FLOAT_EQ(data.emitted_energy_, static_cast<float>(scene.ray_num_));
+    ASSERT_EQ(data.chain_id_table_delta_.size(), 1u);
+    EXPECT_EQ(data.chain_id_table_delta_.front().segment, literal);
+    const double expected = IntegratedBandSum(result.history, lamp.distance_);
+    EXPECT_GT(expected, 0);
+    EXPECT_NEAR(Mass(data), expected, expected * 3e-5);
+  };
+  check({ 3, 1, 5, 8, 2 });  // Parallel side pair with a basal exit.
+  check({ 1, 3 });           // Basal entry uses the convex aperture.
+}
+
 TEST(DivergentSimulator, DirectedIlluminantRemapsButExclusionKeepsTheStratifiedDraw) {
   auto scene = MakeLampScene();
   constexpr auto kType = lumice::IlluminantType::kA;
@@ -256,6 +282,15 @@ TEST(DivergentSimulator, OrdinaryD65KeepsFullSupportAndCorrectsActualRootWeights
   const float spd = lumice::GetIlluminantSpd(kType, wl);
   EXPECT_GT(unit.history[0].w_, 0);
   EXPECT_NEAR(sampled.history[0].w_ * width / kTickets * bins, unit.history[0].w_ * spd, 3e-5);
+
+  // With no path filter there is no directed proposal to activate.
+  scene.light_source_.lamp_->integrate_entry_ = true;
+  scene.light_source_.lamp_->guide_direction_ = true;
+  const auto open = RunLamp(scene);
+  ASSERT_EQ(open.batches.size(), 1u);
+  ASSERT_GE(open.history.size_, scene.ray_num_);
+  EXPECT_FLOAT_EQ(open.batches.front().curr_wl_, wl);
+  EXPECT_FLOAT_EQ(open.history[0].w_, sampled.history[0].w_);
 }
 
 TEST(DivergentSimulator, OrdinaryD65SwitchesProposalWithDirectedLampsInOneRun) {

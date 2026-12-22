@@ -30,6 +30,10 @@ struct Beam {
   float tilt;     // From downward vertical.
   float azimuth;  // Solver-frame tilt: 0 towards -x (observer), +pi/2 towards +y.
 };
+struct Footprint {
+  int enabled;
+  float x_min, x_max, y_min, y_max;
+};
 struct Medium {
   float range;  // Observer-centered radius; <= 0 means unbounded.
   int has_z_min;
@@ -37,6 +41,8 @@ struct Medium {
   int has_z_max;
   float z_max;
   float extinction;  // >= 0, inverse length.
+  Footprint crystals, snow;
+  float snow_z, albedo;
 };
 struct Event {
   Vec3 u, v;  // Unit body-frame incident and outgoing propagation directions.
@@ -283,6 +289,17 @@ LM_FN float SpatialWeight(Lamp lamp, Beam beam, Medium medium, Vec3 sky, Vec3 in
   if ((medium.range > 0.0f && b > medium.range) || (medium.has_z_min && z < medium.z_min) ||
       (medium.has_z_max && z > medium.z_max)) {
     return 0.0f;
+  }
+  if (medium.crystals.enabled) {
+    const float x = b * sky.x, y = b * sky.y;
+    if (x < medium.crystals.x_min || x > medium.crystals.x_max || y < medium.crystals.y_min ||
+        y > medium.crystals.y_max) {
+      return 0.0f;
+    }
+  }
+  if (medium.snow.enabled) {
+    // An upward Lambertian patch. The real source's beam was evaluated on L -> G.
+    return z >= medium.snow_z ? LM_FMAX(0.0f, incident.z) * LM_EXP(-medium.extinction * (a + b)) : 0.0f;
   }
   if (beam.enabled && Dot(incident, BeamAxis(lamp, beam)) < LM_COS(beam.half_angle)) {
     return 0.0f;
@@ -636,6 +653,25 @@ LM_FN LampChord SamplePoseLamp(Lamp lamp, Event event, Mat3 pose, float xi_disk,
   return SamplePoseLampT<CompensatedPoseMath>(lamp, event, pose, xi_disk, xi_phi, xi_height);
 }
 
+// Sample a ground element uniformly in area and a source point uniformly in
+// the lamp volume. Replace the lamp for this placement only. The ordinary
+// solver handles G -> crystal -> eye, including its geometry and extinction.
+LM_FN float SnowLight(Lamp source, Beam beam, Medium medium, Vec3 origin, float u, float v, LM_THREAD Lamp& patch) {
+  const float dx = medium.snow.x_max - medium.snow.x_min, dy = medium.snow.y_max - medium.snow.y_min;
+  patch = { { medium.snow.x_min + u * dx, medium.snow.y_min + v * dy, medium.snow_z }, 0 };
+  const Vec3 delta = Add(patch.center, Scale(origin, -1));
+  const float distance = Norm(delta);
+  if (!(distance > 0 && delta.z < 0)) {
+    return 0;
+  }
+  const Vec3 incoming = Scale(delta, 1 / distance);
+  if (beam.enabled && Dot(incoming, BeamAxis(source, beam)) < LM_COS(beam.half_angle)) {
+    return 0;
+  }
+  return medium.albedo * (dx * dy) * (-incoming.z) * LM_EXP(-medium.extinction * distance) /
+         (LM_PI_F * distance * distance);
+}
+
 // Policy, not a change to the target law. Narrow = <=15 degrees on either axis.
 // A singular density cannot be routed to a full-dimensional sampler as a fallback.
 // Near-overhead pose closure is ill-conditioned: refuse singular laws, otherwise use Toroid.
@@ -758,6 +794,7 @@ struct DeviceParams {
   OrientationSupport support;
   PoseDensity density;
   lm_pcg::GenRootKernelParams proposal;
+  uint32_t guide_roll;
 };
 struct DeviceSamples {
   Placement placements[2 * kReuse];
@@ -773,6 +810,116 @@ LM_FN Vec3 UniformIncident(LM_THREAD lm_pcg::PcgStream& rng) {
   const float h = LM_SQRT((1.0f - z) * (1.0f + z));
   return { h * LM_COS(phi), h * LM_SIN(phi), z };
 }
+#if !defined(__METAL_VERSION__)
+// The original closure, its two roots, and the lamp chord law stay unchanged.
+
+// The body-frame vertical is k. A positive combination of incident u and
+// outgoing v, normalized, runs over the short arc m joining them. Test the
+// full range of k.m, including a stationary point strictly inside the arc.
+// tu and tv are the forward unit tangents at u and v, respectively.
+LM_FN bool RollArcOverlaps(Vec3 k, Vec3 u, Vec3 v, Vec3 tu, Vec3 tv, float lo, float hi) {
+  const float a = Dot(k, u), b = Dot(k, v);
+  if (LM_FMAX(a, b) >= lo && LM_FMIN(a, b) <= hi) {
+    return true;
+  }
+  const float da = Dot(k, tu), db = Dot(k, tv);
+  // g(s) = a cos(s) + da sin(s). Its extremal magnitude is hypot(a,da).
+  const float peak2 = a * a + da * da;
+  if (a < lo) {
+    return da > 0 && db < 0 && (lo <= 0 || peak2 >= lo * lo);
+  }
+  return da < 0 && db > 0 && (hi >= 0 || peak2 >= hi * hi);
+}
+
+// Reconstruct the original PCG mapping (including the latitude sheet).
+LM_FN float RollFromTicket(uint32_t ticket, float center, float width, bool flip) {
+  const float unit = float(ticket) * (1.0f / lm_pcg::kUniformCount);
+  const float angle = (unit - 0.5f) * width + center;
+  return flip ? angle + LM_PI_F : angle;
+}
+
+// Call immediately after sample_lat_lon_roll(..., &flip) in the kPose branch.
+// A return value of 1 with roll unchanged uses the original uniform draw.
+LM_FN float GuideUniformPoseRoll(LM_THREAD const DeviceParams& params, Event event, float lat, bool flip,
+                                 LM_THREAD lm_pcg::PcgStream& rng, LM_THREAD float& roll) {
+  LM_THREAD const lm_pcg::GenRootKernelParams& gp = params.proposal;
+  const float turn = 2.0f * LM_PI_F;
+  if (params.medium.snow.enabled || gp.roll_type != lm_pcg::kDistUniform || gp.roll_std_rad != turn ||
+      params.density.roll.type != lm_pcg::kDistUniform || params.density.roll.spread != turn ||
+      params.density.azimuth.type != lm_pcg::kDistUniform || params.density.azimuth.spread != turn) {
+    return 1.0f;
+  }
+  const Vec3 cross = Cross(event.u, event.v);
+  const float sin2 = Dot(cross, cross);
+  // Merely disable the proposal for poorly conditioned planes, never reject a ray.
+  if (!(sin2 > 1.0e-10f)) {
+    return 1.0f;
+  }
+  const Vec3 normal = Scale(cross, 1.0f / LM_SQRT(sin2));
+  const Vec3 tu = Cross(normal, event.u), tv = Cross(normal, event.v);
+
+  // Heights of unit vectors from the entire emitting ball towards the eye.
+  // Its angular radius is asin(r/D). Saturate at either pole when included.
+  const Vec3 light = params.lamp.center;
+  const float d = Norm(light);
+  if (!(d > params.lamp.radius && params.lamp.radius >= 0.0f)) {
+    return 1.0f;
+  }
+  const float z = -light.z / d, s = params.lamp.radius / d;
+  const float c = LM_SQRT(LM_FMAX(0.0f, (1.0f - s) * (1.0f + s)));
+  const float radius_z = s * Norm({ light.x, light.y, 0.0f }) / d;
+  const float lo = (z <= -c ? -1.0f : z * c - radius_z) - 2.0e-5f;
+  const float hi = (z >= c ? 1.0f : z * c + radius_z) + 2.0e-5f;
+
+  // sample_lat_lon_roll draws the uniform roll LAST. Replay that PCG slot
+  // without inverting a rounded float angle. Group tickets by low 21 bits.
+  // Each phase has eight equiprobable original angles. The mask must be a
+  // function of the phase alone, independent of the original high three bits.
+  constexpr uint32_t count = lm_pcg::kUniformCount;
+  constexpr uint32_t stride = count / 8u;
+  lm_pcg::PcgStream replay = rng;
+  --replay.slot;
+  const uint32_t phase = uint32_t(lm_pcg::pcg_uniform(replay) * count) & (stride - 1u);
+  const float r0 = RollFromTicket(phase, gp.roll_mean_rad, gp.roll_std_rad, flip);
+  const float cos_lat = LM_COS(lat);
+  Vec3 k = { cos_lat * LM_COS(r0), -cos_lat * LM_SIN(r0), LM_SIN(lat) };
+  uint32_t mask = 0, hits = 0;
+  for (uint32_t j = 0; j < 8u; ++j) {
+    const uint32_t hit = RollArcOverlaps(k, event.u, event.v, tu, tv, lo, hi) ? 1u : 0u;
+    mask |= hit << j;
+    hits += hit;
+    const float x = k.x, y = k.y;
+    k.x = (x + y) * 0.7071067811865475f;
+    k.y = (y - x) * 0.7071067811865475f;
+  }
+  if (hits == 0u || hits == 8u) {
+    return 1.0f;
+  }
+
+  // Reserve 1/8 of the proposal for all eight candidates. Apportion every
+  // remaining integer ticket to a hit. A false negative still has support.
+  constexpr uint32_t base = stride / 8u, pool = count - 8u * base;
+  const uint32_t bonus = pool / hits;
+  uint32_t extra = pool - bonus * hits;
+  uint32_t ticket = uint32_t(lm_pcg::pcg_uniform(rng) * count);
+  for (uint32_t j = 0; j < 8u; ++j) {
+    uint32_t mass = base;
+    if (mask & (1u << j)) {
+      mass += bonus + (extra > 0u ? 1u : 0u);
+      if (extra > 0u) {
+        --extra;
+      }
+    }
+    if (ticket < mass) {
+      roll = RollFromTicket(phase + j * stride, gp.roll_mean_rad, gp.roll_std_rad, flip);
+      return float(stride) / float(mass);  // (1/8) / (mass/count).
+    }
+    ticket -= mass;
+  }
+  return 1.0f;  // Unreachable: the masses partition [0,count).
+}
+#endif
+
 // All Space-2 physics, including fold-sheet conditional azimuth density, lives
 // here. Backends only filter the event and scatter these placements into planes.
 LM_FN DeviceSamples SampleEvent(DeviceParams params, Event event, LM_THREAD lm_pcg::PcgStream& rng,
@@ -780,12 +927,24 @@ LM_FN DeviceSamples SampleEvent(DeviceParams params, Event event, LM_THREAD lm_p
                                 LM_DEVICE const float* flip_lut) {
   DeviceSamples samples = {};
   event.weight /= float(kReuse);
-  const Sampler sampler = SelectSampler(params.lamp, params.support);
+  const Sampler primary = SelectSampler(params.lamp, params.support);
   for (int reuse = 0; reuse < kReuse; ++reuse) {
+    Lamp lamp = params.lamp;
+    Sampler sampler = primary;
+    Event sample = event;
+    if (params.medium.snow.enabled) {
+      const auto origin = SampleLamp(params.lamp, OpenUniform(rng), OpenUniform(rng), OpenUniform(rng));
+      sample.weight *=
+          SnowLight(params.lamp, params.beam, params.medium, origin, OpenUniform(rng), OpenUniform(rng), lamp);
+      if (!(sample.weight > 0)) {
+        continue;
+      }
+      sampler = SelectSampler(lamp, params.support);
+    }
     if (sampler == Sampler::kToroid) {
-      const Vec3 point = SampleLamp(params.lamp, OpenUniform(rng), OpenUniform(rng), OpenUniform(rng));
+      const Vec3 point = SampleLamp(lamp, OpenUniform(rng), OpenUniform(rng), OpenUniform(rng));
       Placement p = {};
-      if (SampleToroid(params.lamp, params.beam, params.medium, point, event, OpenUniform(rng), OpenUniform(rng), p) ==
+      if (SampleToroid(lamp, params.beam, params.medium, point, sample, OpenUniform(rng), OpenUniform(rng), p) ==
           Status::kOk) {
         p.weight *= DensityAtPose(params.density, p.pose);
         if (p.weight > 0.0f) {
@@ -800,16 +959,21 @@ LM_FN DeviceSamples SampleEvent(DeviceParams params, Event event, LM_THREAD lm_p
       float az, lat, roll;
       bool flip = false;
       lm_pcg::sample_lat_lon_roll(rng, gp, theta, cdf, flip_lut, az, lat, roll, nullptr, &flip);
+#if !defined(__METAL_VERSION__)
+      if (params.guide_roll) {
+        sample.weight *= GuideUniformPoseRoll(params, sample, lat, flip, rng, roll);
+      }
+#endif
       Mat3 pose;
       lm_pcg::build_crystal_rotation_9(az, lat, roll, pose.m);
-      const PoseRoots roots = params.lamp.radius > 0.0f ?
-                                  ClosePoseLamp(SamplePoseLamp(params.lamp, event, pose, OpenUniform(rng),
-                                                               OpenUniform(rng), OpenUniform(rng)),
-                                                event, pose, az) :
-                                  ClosePose(params.lamp.center, event, pose, az, 0);
+      const PoseRoots roots =
+          lamp.radius > 0.0f ?
+              ClosePoseLamp(SamplePoseLamp(lamp, sample, pose, OpenUniform(rng), OpenUniform(rng), OpenUniform(rng)),
+                            sample, pose, az) :
+              ClosePose(lamp.center, sample, pose, az, 0);
       for (int i = 0; i < roots.count; ++i) {
         Placement p = roots.roots[i];
-        p.weight = PoseWeight(params.lamp, params.beam, params.medium, p,
+        p.weight = PoseWeight(lamp, params.beam, params.medium, p,
                               WrappedDensity(params.density.azimuth, roots.azimuth[i], flip));
         if (p.weight > 0.0f) {
           samples.placements[samples.count++] = p;

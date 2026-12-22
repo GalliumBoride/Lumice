@@ -179,6 +179,14 @@ TEST(CudaRichExit, OrdinaryLampWavelengthMassAndRootWeight) {
   auto& swapped = reversed.ms_[0].setting_;
   std::swap(swapped.front().filter_, swapped.back().filter_);
   check(reversed, false);
+
+  // An open filter has no literal to integrate. The ordinary wavelength
+  // correction must still be applied exactly once when both options are set.
+  spec.ray_alloc = nullptr;
+  auto open = scene;
+  open.light_source_.lamp_->integrate_entry_ = true;
+  open.light_source_.lamp_->guide_direction_ = true;
+  check(open, true);
 }
 
 // The decoded entry is observable independently of the final gate. A
@@ -298,6 +306,12 @@ TEST(CudaRichExit, DirectedLampEntryAndFlux) {
 
   run(basal, false);
   run(scene, true);
+
+  // Both proposals must recover the same independent volume integral.
+  auto guided = scene;
+  guided.light_source_.lamp_->integrate_entry_ = true;
+  guided.light_source_.lamp_->guide_direction_ = true;
+  run(guided, true);
 }
 
 // Drive CUDA backend on the prism config and return the drained exit records.
