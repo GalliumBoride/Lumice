@@ -82,7 +82,7 @@ DivergentEventSampler::Samples DivergentEventSampler::Sample(divergent::Event ev
       }
       kind = divergent::SelectSampler(lamp, support_);
     }
-    if (kind == divergent::Sampler::kToroid) {
+    if (divergent::SelectEventSampler(kind, support_, sample) == divergent::Sampler::kToroid) {
       const auto point = divergent::SampleLamp(lamp, OpenUniform(rng), OpenUniform(rng), OpenUniform(rng));
       divergent::Placement p{};
       if (divergent::SampleToroid(lamp, beam_, medium_, point, sample, OpenUniform(rng), OpenUniform(rng), p) !=

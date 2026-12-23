@@ -647,6 +647,14 @@ overhead/underfoot lamp, zenith and roll must also be continuous. Wide/random la
 overhead lamps use toroid sampling; narrow/frozen zenith or roll use pose closure,
 including smooth nonuniform azimuth. Lamp scenes run on the CPU backend and on the Metal and CUDA backends; a backend without lamp support falls back to CPU.
 
+For fully continuous orientations, CPU, CUDA and Metal use toroid sampling
+at very small forward deflections and its analytic limit at zero for
+unfiltered lamps, single paths and compound filters. Straight-through light
+can now look much brighter in the direction of the emitting point, with
+no angular cutoff or change to near-180° returns. Supported singular
+distributions such as zero-width zenith or roll still use pose closure
+and can have high variance near collinearity.
+
 For an unfiltered D65 lamp with exactly one configured layer and one
 scattering entry, the CPU favors wavelengths that contribute more to XYZ.
 Metal and CUDA do this for each unfiltered lamp population under any

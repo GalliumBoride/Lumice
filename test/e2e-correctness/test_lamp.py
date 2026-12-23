@@ -133,6 +133,29 @@ def test_compound_lamp_disjoint_paths_add_once(tmp_path, lamp_backend, pyramid):
         assert gated.sum() == pytest.approx(a.sum(), rel=.06, abs=0)
 
 
+def test_lamp_forward_transmission_survives_in_union_and_ordinary_trace(tmp_path, lamp_backend):
+    # A pair of opposite planes cancels refraction. The projected lamp is
+    # smaller than one pixel and straddles both image midlines.
+    doc = _compound_lamp(([3, 5], [3, 6]))
+    doc["scene"].update(ray_num=262144, max_hits=2)
+    doc["render"][0]["view"]["elevation"] = 12
+    doc["crystal"][0]["axis"]["zenith"]["std"] = 1
+    for f in doc["filter"]:
+        f["symmetry"] = "P"
+    # With max_hits=2 the end-face test represents the same set, but forces
+    # a full incident-direction draw independent of directed path sampling.
+    doc["filter"].append(dict(id=4, type="entry_exit", entry=3, exit=6, symmetry="P"))
+    direct = _filtered_y(tmp_path, lamp_backend, doc, 2, 6)
+    ordinary = _filtered_y(tmp_path, lamp_backend, doc, 4, 0)
+    union = _filtered_y(tmp_path, lamp_backend, doc, 3, 12)
+    source = np.s_[31:33, 63:65]
+    assert direct[source].sum() == pytest.approx(direct.sum(), rel=1e-6, abs=0)
+    assert np.count_nonzero(direct[source]) == 4
+    assert ordinary.sum() == pytest.approx(direct.sum(), rel=.14, abs=0)
+    assert union[source].sum() == pytest.approx(direct.sum(), rel=.10, abs=0)
+    assert union.sum() > union[source].sum()
+
+
 def test_compound_lamp_uses_parent_symmetry_and_deduplicates(tmp_path, lamp_backend):
     doc = _compound_lamp(([3, 5], [4, 6]))
     # The child literals have no symmetry. The parent's six rotations of each coincide.

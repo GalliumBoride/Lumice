@@ -352,6 +352,30 @@ LM_FN float ToroidWeight(Lamp lamp, Beam beam, Medium medium, Event event, Place
 LM_FN Status SampleToroid(Lamp lamp, Beam beam, Medium medium, Vec3 light_point, Event event, float xi_alpha,
                           float xi_phi, LM_THREAD Placement& out) {
   const float delta = Deflection(event);
+  if (delta == 0.0f && Dot(event.u, event.v) > 0.0f) {
+    // Continuous forward limit: alpha = xi_alpha * delta, delta/sin(delta) -> 1.
+    // Both legs lie on the eye-source segment. There is no distinguished
+    // scattering plane, but the free rotation about u is still uniform.
+    out = {};
+    const float distance = Norm(light_point);
+    if (!(distance > 0.0f)) {
+      return Status::kDegenerate;
+    }
+    const Vec3 axis = Scale(light_point, 1.0f / distance);
+    const Vec3 basis = Transverse(axis);
+    const float phi = 2.0f * LM_PI_F * xi_phi;
+    const Vec3 normal = Add(Scale(basis, LM_COS(phi)), Scale(Cross(axis, basis), LM_SIN(phi)));
+    out.sky = axis;
+    out.incident = Scale(axis, -1.0f);
+    out.light_distance = distance;
+    out.a = distance * xi_alpha;
+    out.b = distance * (1.0f - xi_alpha);
+    if (!PoseFromPlanes(event.u, Transverse(event.u), out.incident, normal, out.pose)) {
+      return Status::kDegenerate;
+    }
+    out.weight = event.weight / distance * SpatialWeight(lamp, beam, medium, out.sky, out.incident, out.a, out.b);
+    return Status::kOk;
+  }
   const Status status = ToroidGeometry(light_point, event, delta * xi_alpha, 2.0f * LM_PI_F * xi_phi, out);
   if (status == Status::kOk) {
     out.weight = ToroidWeight(lamp, beam, medium, event, out, 1.0f, delta);
@@ -672,6 +696,22 @@ LM_FN float SnowLight(Lamp source, Beam beam, Medium medium, Vec3 origin, float 
          (LM_PI_F * distance * distance);
 }
 
+// Pose closure divides by a projected scattering-plane normal. Near
+// straight transmission it can produce a rare, enormous weight from roundoff
+// in two cancelling refractions. Switch proposals before sampling the pose.
+// Never discard small deflections, change backscatter, or evaluate a density
+// with a singular rotation axis against the full Haar measure.
+LM_FN Sampler SelectEventSampler(Sampler primary, OrientationSupport support, Event event) {
+  if (primary == Sampler::kPose && support.zenith_width > 0.0f && support.roll_width > 0.0f &&
+      !support.azimuth_is_atom && Dot(event.u, event.v) > 0.0f) {
+    const Vec3 normal = Cross(event.u, event.v);
+    if (Dot(normal, normal) <= 1.0e-10f) {
+      return Sampler::kToroid;
+    }
+  }
+  return primary;
+}
+
 // Policy, not a change to the target law. Narrow = <=15 degrees on either axis.
 // A singular density cannot be routed to a full-dimensional sampler as a fallback.
 // Near-overhead pose closure is ill-conditioned: refuse singular laws, otherwise use Toroid.
@@ -941,7 +981,7 @@ LM_FN DeviceSamples SampleEvent(DeviceParams params, Event event, LM_THREAD lm_p
       }
       sampler = SelectSampler(lamp, params.support);
     }
-    if (sampler == Sampler::kToroid) {
+    if (SelectEventSampler(sampler, params.support, sample) == Sampler::kToroid) {
       const Vec3 point = SampleLamp(lamp, OpenUniform(rng), OpenUniform(rng), OpenUniform(rng));
       Placement p = {};
       if (SampleToroid(lamp, params.beam, params.medium, point, sample, OpenUniform(rng), OpenUniform(rng), p) ==

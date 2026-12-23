@@ -101,6 +101,11 @@ double IntegratedBandSum(const lumice::RayBuffer& history, double distance) {
                        static_cast<double>(root.d_[2]) * r.d_[2];
     if (sd > 0) {
       total += r.w_ * std::atan2(sd, dot) / (distance * sd);
+    } else if (dot > 0) {
+      // An exactly forward event collapses onto the source direction.
+      // The shrinking band has finite mass: lim delta/sin(delta) = 1.
+      // The backward endpoint has no such limit and remains excluded.
+      total += r.w_ / distance;
     }
   }
   return total;

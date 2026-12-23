@@ -478,6 +478,69 @@ TEST(DivergentMath, OverheadAndSpatialClippingAgainstBandSum) {
   EXPECT_LT(dv::BeamAxis(kLamp, { 1, .5f, .8f, -1.f }).y, 0);
 }
 
+// At fixed xi = alpha/delta the two sine ratios tend to xi and 1-xi.
+// The sky collapses to the sampled emitter point but axial spin stays uniform.
+TEST(DivergentMath, ForwardToroidLimitPreservesFluxAndAxialSpin) {
+  const dv::Lamp lamp{ { 3.25f, 4, 12 }, .5f };
+  const dv::Vec3 point{ 3, 4, 12 };
+  const V axis{ 3. / 13, 4. / 13, 12. / 13 };
+  const dv::Event forward{ { 0, 0, 1 }, { 0, 0, 1 }, .625f };
+  dv::Medium medium{};
+  medium.extinction = .0625f;
+  for (float xi : { .25f, .75f }) {
+    V spin_sum{};
+    for (float phi : { .125f, .375f, .625f, .875f }) {
+      dv::Placement p{};
+      EXPECT_EQ(dv::SampleToroid(lamp, {}, medium, point, forward, xi, phi, p), dv::Status::kOk);
+      EXPECT_NEAR(p.light_distance, 13, 2e-6);
+      EXPECT_NEAR(p.a, xi * 13, 2e-6);
+      EXPECT_NEAR(p.b, (1 - xi) * 13, 2e-6);
+      EXPECT_LT(Length(Plus(Double(p.sky), Times(axis, -1))), 3e-7);
+      EXPECT_LT(Length(Plus(Double(p.incident), axis)), 3e-7);
+      const M pose = Double(p.pose);
+      EXPECT_LT(Length(Plus(Transform(pose, Double(forward.u)), axis)), 5e-7);
+      const V x = Transform(pose, { 1, 0, 0 }), y = Transform(pose, { 0, 1, 0 });
+      EXPECT_NEAR(Length(x), 1, 5e-7);
+      EXPECT_LT(Length(Plus(Wedge(x, y), axis)), 1e-6);
+      spin_sum = Plus(spin_sum, x);
+      EXPECT_NEAR(p.weight, .625 * std::exp(-13. / 16) / 13, 2e-8);
+
+      // The positive-angle formula remains continuous even when cos(delta) rounds to one.
+      const dv::Event almost{ forward.u, { 1e-7f, 0, 1 }, forward.weight };
+      dv::Placement q{};
+      EXPECT_EQ(dv::SampleToroid(lamp, {}, medium, point, almost, xi, phi, q), dv::Status::kOk);
+      EXPECT_NEAR(q.weight, p.weight, 2e-8);
+      EXPECT_NEAR(q.a, p.a, 3e-6);
+      EXPECT_NEAR(q.b, p.b, 3e-6);
+      EXPECT_LT(Length(Plus(Double(q.sky), Times(Double(p.sky), -1))), 4e-7);
+    }
+    EXPECT_LT(Length(spin_sum), 2e-6);
+  }
+  medium.range = 6;
+  dv::Placement p{};
+  ASSERT_EQ(dv::SampleToroid(lamp, {}, medium, point, forward, .25f, .5f, p), dv::Status::kOk);
+  EXPECT_EQ(p.weight, 0);
+  ASSERT_EQ(dv::SampleToroid(lamp, {}, medium, point, forward, .75f, .5f, p), dv::Status::kOk);
+  EXPECT_GT(p.weight, 0);
+  const dv::Event reverse{ forward.u, { 0, 0, -1 }, forward.weight };
+  EXPECT_NE(dv::SampleToroid(lamp, {}, medium, point, reverse, .75f, .5f, p), dv::Status::kOk);
+}
+
+TEST(DivergentMath, NearForwardSwitchRequiresContinuousOrientation) {
+  using S = dv::Sampler;
+  const dv::OrientationSupport support{ .01f, .5f, 0 };
+  for (float dx : { 0.f, 1e-7f }) {
+    const dv::Event forward{ { 0, 0, 1 }, { dx, 0, 1 }, 1 };
+    EXPECT_EQ(dv::SelectEventSampler(S::kPose, support, forward), S::kToroid);
+    EXPECT_EQ(dv::SelectEventSampler(S::kPose, { 0, .5f, 0 }, forward), S::kPose);
+    EXPECT_EQ(dv::SelectEventSampler(S::kPose, { .01f, 0, 0 }, forward), S::kPose);
+    EXPECT_EQ(dv::SelectEventSampler(S::kUnsupported, { .01f, .5f, 1 }, forward), S::kUnsupported);
+    const dv::Event reverse{ forward.u, { dx, 0, -1 }, 1 };
+    EXPECT_EQ(dv::SelectEventSampler(S::kPose, support, reverse), S::kPose);
+  }
+  EXPECT_EQ(dv::SelectEventSampler(S::kPose, support, kEvent), S::kPose);
+}
+
 TEST(DivergentMath, Float32GrazingNearLampAndSmallSphereRemainAccurate) {
   for (float angle : { 1e-7f, 1e-5f, .01f, 1.f, 3.14f }) {
     const dv::Event event{ { 0, 0, 1 }, { std::sin(angle), 0, std::cos(angle) }, 1 };
