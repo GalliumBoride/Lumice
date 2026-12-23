@@ -35,6 +35,20 @@ def save(path, obj):
     Path(path).write_text(json.dumps(obj, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
 
 
+def parse_paths(text):
+    """A blank field is unfiltered. Each side of | is a complete face sequence."""
+    if not isinstance(text, str):
+        raise ValueError("Use a string for the path field.")
+    if not text.strip():
+        return []
+    paths = []
+    for member in text.split("|"):
+        if not re.fullmatch(r"\s*[0-9]+(?:\s*-\s*[0-9]+)*\s*", member):
+            raise ValueError("Use complete face sequences separated by |, for example 3-5 | 1-3.")
+        paths.append([int(v) for v in member.split("-")])
+    return paths
+
+
 def terms(scene):
     """One ordinary single-scattering term per source, population and transport path."""
     json.dumps(scene, allow_nan=False)
@@ -60,26 +74,33 @@ def terms(scene):
     if ground["enabled"] and not (0 <= ground["albedo"] <= 1 and ground["z"] < 0
                                   and ground["x_min"] < ground["x_max"] and ground["y_min"] < ground["y_max"]):
         raise ValueError("Ground must be below the eye with ordered XY bounds and albedo in [0,1].")
-    faces = [int(v) for v in scene["path"].strip().split("-")] if scene["path"].strip() else []
-    if faces and (not set(faces) <= set(range(1, 9)) | set(range(13, 19)) | set(range(23, 29))
-                  or len(faces) > scene["max_hits"]):
+    paths = parse_paths(scene["path"])
+    labels = set(range(1, 9)) | set(range(13, 19)) | set(range(23, 29))
+    if any(not set(faces) <= labels or len(faces) > scene["max_hits"] for faces in paths):
         raise ValueError("Check the face labels and maximum hit count.")
     guide = scene.get("guide_direction", False)
     integrate = scene.get("integrate_entry", guide)
     if type(guide) is not bool or type(integrate) is not bool:
         raise ValueError("Use JSON booleans for the sampling options.")
-    if integrate and not 2 <= len(faces) <= 7:
-        raise ValueError("Entry integration needs a path with 2 to 7 faces.")
+    if integrate and (not paths or any(not 2 <= len(faces) <= 7 for faces in paths)):
+        raise ValueError("Entry integration needs 2 to 7 faces in each path.")
     if guide and not integrate:
         raise ValueError("Enable entry integration to use direction guidance.")
     entry = {"crystal": 1, "proportion": 100}
     filters = []
-    if faces:
+    if paths:
         symmetry = scene.get("symmetry", "")
         if not set(symmetry) <= set("PBD"):
             raise ValueError("Use a combination of P, B and D, or an empty string for a literal.")
-        filters.append(dict(id=1, type="raypath", raypath=faces, symmetry=symmetry, action="filter_in"))
-        entry["filter"] = 1
+        # The top-level filter owns the symmetry of every OR clause.
+        for index, faces in enumerate(paths, 1):
+            filters.append(dict(id=index, type="raypath", raypath=faces, action="filter_in",
+                                symmetry=symmetry if len(paths) == 1 else ""))
+        if len(paths) > 1:
+            filters.append(dict(id=len(paths) + 1, type="complex", composition=[f["id"] for f in filters],
+                                symmetry=symmetry, action="filter_in"))
+        entry["filter"] = filters[-1]["id"]
+    needs_pyramid = any(f > 8 for faces in paths for f in faces)
     view = dict(azimuth=camera["azimuth"], elevation=camera["elevation"], roll=0)
     lens = {"type": "rectangular", "fov": 180} if camera.get("full_sky") else {"type": "linear", "fov": camera["fov"]}
     renderer = dict(id=1, lens=lens, view=view, visible="full",
@@ -97,7 +118,7 @@ def terms(scene):
                     and group["z_min"] < group["z_max"] and group["density"] >= 0 and group["height"] > 0
                     and 0 <= group["zenith"] <= 180 and group["tilt"] >= 0):
                 raise ValueError(f"Check bounds, density and orientation of population {j}.")
-            if not group.get("pyramid") and any(f > 8 for f in faces):
+            if not group.get("pyramid") and needs_pyramid:
                 raise ValueError("The selected path uses pyramid faces.")
             lo = max(group["z_min"], ground["z"]) if ground["enabled"] else group["z_min"]
             gain = light["power"] * group["density"]
@@ -113,7 +134,7 @@ def terms(scene):
                 sun["integrate_entry"] = True
                 if guide:
                     sun["guide_direction"] = True
-                    if group.get("direction_seeds"):
+                    if len(paths) == 1 and group.get("direction_seeds"):
                         sun["direction_seeds"] = group["direction_seeds"]
             uniform = dict(type="uniform", mean=0, std=360)
             zenith = dict(type="gauss", mean=group["zenith"], std=group["tilt"]) if group["tilt"] else group["zenith"]
@@ -186,9 +207,10 @@ def choose_backend(scene, backend):
         return backend
     convex = any(g.get("pyramid") or g.get("face_distance", [1]*6) != [1]*6
                  or not .05 <= g["height"] <= 5 for g in scene["populations"])
-    if guide or convex or int(scene["path"].split("-")[0]) <= 2:
+    paths = parse_paths(scene["path"])
+    if guide or convex or len(paths) != 1 or paths[0][0] <= 2:
         if backend == "metal":
-            raise ValueError("Direction guidance and general convex integration require CPU or CUDA.")
+            raise ValueError("Direction guidance and convex or multi-path integration require CPU or CUDA.")
         if backend == "auto" and sys.platform == "darwin":
             return "cpu"
     return backend

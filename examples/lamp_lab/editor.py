@@ -242,7 +242,7 @@ def edit(args, engine, render, load, save):
                                      ("density", "相对密度"), *bounds, ("z_min", "Z 下界 / m"), ("z_max", "Z 上界 / m")]),
             ("ground", "雪面", [("enabled", "开启地面及一次反射", bool), ("z", "地面高度 / m"),
                                 ("albedo", "反照率 0–1"), *bounds]),
-            ("", "渲染", [("path", "光路面序", str), ("symmetry", "对称扩展，空为单条", str),
+            ("", "渲染", [("path", "光路（| 表示或）", str), ("symmetry", "共用对称扩展", str),
                           ("integrate_entry", "入射面面积积分", bool),
                           ("guide_direction", "按面积与菲涅耳能量引导方向", bool),
                           ("rays_per_term", "每项光线数", int), ("max_hits", "最大击面数", int),
@@ -289,7 +289,7 @@ def edit(args, engine, render, load, save):
             tips = {"lamps": "坐标相对眼睛，半径 0 表示点光源。\n光束可在 JSON 里添加 beam。",
                     "populations": "0° 为竖直轴，90° 为水平轴。\n方位角和自转角均匀分布。",
                     "ground": "地面无限延伸，只对框内采样反射。\n反照率为零时仅保留遮挡。",
-                    "": "面序留空为普通灯光。有面序时默认用\n内置光路采样。方向引导限 CPU / CUDA。"}
+                    "": "留空为普通灯光，多条可填 3-5 | 1-3。\n多路引导限 CPU / CUDA。若退回普通追迹，\n请关闭两项采样选项后重试。"}
             ttk.Label(page, text=tips[target], foreground="#47566d").grid(
                 row=len(fields)+1, column=0, columnspan=2, pady=12, sticky="w")
         options.select(tab_index)
@@ -370,11 +370,12 @@ def edit(args, engine, render, load, save):
 
     here = Path(__file__).resolve().parent
     for label, callback in [("双灯示例", lambda: open_scene(here / "scene.json")),
+                            ("双灯多路", lambda: open_scene(here / "multi_path.json")),
                             ("3-1-5-8-2", lambda: open_scene(here / "path31582.json")),
                             ("引导示例", lambda: open_scene(here / "guided31582.json")),
                             ("锥晶示例", lambda: open_scene(here / "pyramid1352.json")),
                             ("打开", open_scene), ("另存为", save_as), ("结果目录", folder)]:
-        ttk.Button(header, text=label, width=10, command=lambda f=callback: safely(f)).pack(side="left", padx=2)
+        ttk.Button(header, text=label, width=9, command=lambda f=callback: safely(f)).pack(side="left", padx=2)
     ttk.Button(header, text="开始渲染", command=lambda: safely(run)).pack(side="right", padx=(6, 0))
     ttk.Combobox(header, textvariable=backend, state="readonly", values=["auto", "cuda", "cpu", "metal"],
                  width=8).pack(side="right")

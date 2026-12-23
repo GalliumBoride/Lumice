@@ -1790,6 +1790,10 @@ void MetalTraceBackend::Impl::EnsureFilterBuffers(const SessionSpec& session_spe
       const auto& setting = ms.setting_[ci];
       Crystal proto = MakeCrystal(proto_rng, setting.crystal_.param_);
       size_t slot = mi * max_ci + ci;
+      if (const auto* param = std::get_if<ComplexFilterParam>(&setting.filter_.param_);
+          param && !detail::FitsComplexDescriptor(*param)) {
+        throw BackendUnavailableError("Complex filter exceeds device descriptor capacity");
+      }
       descs[slot] = detail::BuildDeviceFilterDesc(setting.filter_, proto, setting.crystal_.axis_);
       // Inline Complex sub-desc collection — see plan §3 D5 / Step 3 rationale.
       if (descs[slot].type == kDeviceFilterTypeComplex) {

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <variant>
 
 #include "core/backend/wl_pool.hpp"
 #include "core/crystal.hpp"
@@ -160,16 +161,75 @@ WlParam SampleLampIlluminant(const std::vector<uint32_t>& cdf, IlluminantType ty
   return { wl, GetIlluminantSpd(type, wl) * draw.correction };
 }
 
+LampLiterals ExpandLampLiterals(const Crystal& crystal, const DeviceFilterDesc& filter,
+                                const ComplexFilterParam* compound) {
+  if (filter.action != FilterConfig::kFilterIn || filter.fn_period != kHexagonalFnPeriod) {
+    return {};
+  }
+  // Orbit reduction assumes legal labels. Reject malformed descriptors
+  // before applying symmetry, including the gaps between pyramid bands.
+  const auto legal = [](IdType face) { return IsLegalFace(CrystalKind::kPyramid, face); };
+  LampLiterals paths;
+  auto append = [&](const DeviceFilterDesc& term) {
+    if (term.type != kDeviceFilterTypeRaypath || term.canonical_len < 2 ||
+        term.canonical_len > divergent::kLampMaxHits) {
+      return false;
+    }
+    const std::vector<IdType> rp(term.canonical_bytes, term.canonical_bytes + term.canonical_len);
+    if (!std::all_of(rp.begin(), rp.end(), legal)) {
+      return false;
+    }
+    const GeometricSymmetry geom{ term.shape_p_step, term.shape_d_mirror_mask, term.shape_b_applicable != 0 };
+    auto orbit = ExpandRaypathByPeriod(rp, term.symmetry, term.sigma_a, term.d_applicable != 0,
+                                       term.p_applicable ? PRotationSet::Full() : PRotationSet::Identity(),
+                                       term.b_applicable != 0, term.fn_period, geom);
+    if (orbit.empty()) {
+      return false;
+    }
+    paths.insert(paths.end(), orbit.begin(), orbit.end());
+    std::sort(paths.begin(), paths.end());
+    paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+    return true;
+  };
+  if (filter.type == kDeviceFilterTypeRaypath) {
+    append(filter);
+    return paths;
+  }
+  if (filter.type != kDeviceFilterTypeComplex || !compound || !detail::FitsComplexDescriptor(*compound) ||
+      compound->filters_.size() != filter.or_clause_count) {
+    return {};
+  }
+  // One exact path from each AND clause covers the union. Lower it with
+  // the same parent gating as the final check, without flattening all terms.
+  for (const auto& clause : compound->filters_) {
+    bool covered = false;
+    for (const auto& entry : clause) {
+      const auto* path = std::get_if<RaypathFilterParam>(&entry.second);
+      if (path && path->raypath_.size() >= 2 && path->raypath_.size() <= divergent::kLampMaxHits &&
+          std::all_of(path->raypath_.begin(), path->raypath_.end(), legal) &&
+          append(detail::BuildComplexSubDesc(entry.second, crystal, filter))) {
+        covered = true;
+        break;
+      }
+    }
+    if (!covered || paths.size() > kLampUnionCapacity) {
+      return {};  // One uncovered clause makes a partial proposal unsafe.
+    }
+  }
+  return paths;
+}
+
 const char* MakeLampPlan(const CrystalParam& param, const Crystal& crystal, const DeviceFilterDesc& filter,
-                         const std::vector<WlEntry>& pool, size_t populations, bool injected,
-                         divergent::LampPlan& plan) {
+                         const std::vector<WlEntry>& pool, size_t populations, bool injected, divergent::LampPlan& plan,
+                         const ComplexFilterParam* compound) {
   plan.count = 0;
   plan.integrate_entry = 0;
   if (injected || populations != 1) {
     return "requires one generated population";
   }
-  if (filter.type != kDeviceFilterTypeRaypath || filter.action != FilterConfig::kFilterIn || filter.canonical_len < 2 ||
-      filter.canonical_len > divergent::kLampMaxHits || filter.canonical_bytes[0] < 3) {
+  if (filter.type != kDeviceFilterTypeComplex &&
+      (filter.type != kDeviceFilterTypeRaypath || filter.action != FilterConfig::kFilterIn ||
+       filter.canonical_len < 2 || filter.canonical_len > divergent::kLampMaxHits || filter.canonical_bytes[0] < 3)) {
     return "requires positive side-entry raypath of 2-7 hits";
   }
   const auto* prism = std::get_if<PrismCrystalParam>(&param);
@@ -189,10 +249,8 @@ const char* MakeLampPlan(const CrystalParam& param, const Crystal& crystal, cons
   }
   // Conservative validation window: keep the Snell radicals away from n=1
   // and the unfolded unit-diameter calculations on moderate aspect ratios.
-  constexpr float kIndexMin = 1.2f, kIndexMax = 1.4f;
-  if (pool.empty() || !std::all_of(pool.begin(), pool.end(), [kIndexMin, kIndexMax](const WlEntry& wl) {
-        return wl.n_idx > kIndexMin && wl.n_idx < kIndexMax;
-      })) {
+  if (pool.empty() ||
+      !std::all_of(pool.begin(), pool.end(), [](const WlEntry& wl) { return LampRegularIndex(wl.n_idx); })) {
     return "index outside (1.2,1.4)";
   }
   constexpr float kHeightMin = 0.05f, kHeightMax = 5.0f;
@@ -200,23 +258,15 @@ const char* MakeLampPlan(const CrystalParam& param, const Crystal& crystal, cons
   if (!(height >= kHeightMin && height <= kHeightMax)) {
     return "height outside [0.05,5]";
   }
-  const std::vector<IdType> rp(filter.canonical_bytes, filter.canonical_bytes + filter.canonical_len);
-  if (*std::min_element(rp.begin(), rp.end()) < 1 || *std::max_element(rp.begin(), rp.end()) > 8 ||
-      filter.fn_period != kHexagonalFnPeriod) {
-    return "invalid prism labels";
-  }
-  // Invert the exact descriptor consumed by the emit gate, not a second
-  // inference about symmetry from the sampled geometry or orientation.
-  const GeometricSymmetry geom{ filter.shape_p_step, filter.shape_d_mirror_mask, filter.shape_b_applicable != 0 };
-  auto paths = ExpandRaypathByPeriod(rp, filter.symmetry, filter.sigma_a, filter.d_applicable != 0,
-                                     filter.p_applicable ? PRotationSet::Full() : PRotationSet::Identity(),
-                                     filter.b_applicable != 0, filter.fn_period, geom);
-  std::sort(paths.begin(), paths.end());
-  paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+  const auto paths = ExpandLampLiterals(crystal, filter, compound);
   if (paths.empty() || paths.size() > divergent::kLampMaxPaths) {
     return "invalid orbit size";
   }
   for (size_t i = 0; i < paths.size(); ++i) {
+    if (paths[i].front() < 3 || *std::min_element(paths[i].begin(), paths[i].end()) < 1 ||
+        *std::max_element(paths[i].begin(), paths[i].end()) > 8) {
+      return "requires side entry and prism labels";
+    }
     plan.paths[i] = {};
     if (!UnfoldLampPath(paths[i], crystal, plan.paths[i])) {
       return "unresolved side corridor";

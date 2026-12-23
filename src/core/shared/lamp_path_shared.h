@@ -304,8 +304,7 @@ struct LampWavelength {
   float correction;
 };
 
-// Correct from the realized integer mass to the original uniform pool.
-LM_FN LampWavelength SelectLampWavelength(LM_CONSTANT_REF const uint32_t* cdf, uint32_t size, uint32_t ticket) {
+LM_FN uint32_t LampCdfIndex(LM_CONSTANT_REF const uint32_t* cdf, uint32_t size, uint32_t ticket) {
   uint32_t first = 0, last = size;
   while (last - first > 1u) {
     const uint32_t mid = (first + last) / 2;
@@ -315,6 +314,12 @@ LM_FN LampWavelength SelectLampWavelength(LM_CONSTANT_REF const uint32_t* cdf, u
       last = mid;
     }
   }
+  return first;
+}
+
+// Correct from the realized integer mass to the original uniform pool.
+LM_FN LampWavelength SelectLampWavelength(LM_CONSTANT_REF const uint32_t* cdf, uint32_t size, uint32_t ticket) {
+  const uint32_t first = LampCdfIndex(cdf, size, ticket);
   const uint32_t width = cdf[first + 1] - cdf[first];
   return { first, float(cdf[size]) / (float(size) * width) };
 }
@@ -365,11 +370,20 @@ LM_FN LampDraw DrawLampCell(LM_CONSTANT_REF const LampGuide& guide, LM_THREAD lm
 // Nonempty plan and validated ice index required. A miss consumes this root.
 LM_FN float SampleLampPath(LM_CONSTANT_REF const LampPlan& plan, float n, LM_THREAD lm_pcg::PcgStream& stream,
                            LM_THREAD float* d, LM_THREAD float* p, LM_THREAD uint32_t& literal,
-                           bool guide_height = false, LM_CONSTANT_REF const LampGuide* guide = nullptr) {
+                           bool guide_height = false, LM_CONSTANT_REF const LampGuide* guide = nullptr,
+                           LM_CONSTANT_REF const uint32_t* member_cdf = nullptr) {
   literal = 0;
   uint32_t pick = 0;
   float member_weight = float(plan.count);
-  if (guide) {
+  if (member_cdf) {
+    // Distinct orbits can have different entry and angular domains.
+    const auto ticket = static_cast<uint32_t>(lm_pcg::pcg_uniform(stream) * lm_pcg::kUniformCount);
+    pick = LampCdfIndex(member_cdf, plan.count, ticket);
+    member_weight = float(lm_pcg::kUniformCount) / float(member_cdf[pick + 1] - member_cdf[pick]);
+    if (guide) {
+      guide += pick;
+    }
+  } else if (guide) {
     const auto ticket = static_cast<uint32_t>(lm_pcg::pcg_uniform(stream) * lm_pcg::kUniformCount);
     pick = (ticket * plan.count) / lm_pcg::kUniformCount;
     const auto lo = (pick * lm_pcg::kUniformCount + plan.count - 1) / plan.count;

@@ -359,6 +359,16 @@ void InitRayFirstMs(RandomNumberGenerator& rng, const SunParam& light_param, con
 }
 
 
+// For one deterministic population the unfolded geometry and proposal
+// tables are constant within a generation. Never cache a physical weight,
+// a sampled direction, or the wavelength-dependent optical result.
+struct LampWorkerPlan {
+  divergent::LampPlan paths{};
+  std::unique_ptr<LampGuideSet> guides;
+  std::shared_ptr<const LampAperture> aperture;
+  const char* reason = nullptr;
+};
+
 // Keep the chosen polygon word alongside the incident direction. Both are
 // indexed by the compact root index, independent of hit-loop compaction.
 struct LampIncidence {
@@ -369,10 +379,12 @@ struct LampIncidence {
 static LampIncidence InitDivergentRays(RandomNumberGenerator& rng, const WlParam& wavelength, size_t count,
                                        const Crystal& crystal, size_t crystal_id, RayBuffer buffer[2],
                                        RayBuffer& all_data, float correction, const divergent::LampPlan* plan,
-                                       const LampAperture* aperture, const divergent::LampGuide* guide, float index,
+                                       const LampAperture* aperture, const LampGuideSet* guide, float index,
                                        uint32_t seed, uint64_t& cursor) {
   LampIncidence incident;
   incident.directions.reserve(count);
+  const auto* tables = guide && guide->tables[0].cdf[divergent::kLampCells] ? guide->tables : nullptr;
+  const auto* members = plan && guide && guide->member_cdf[plan->count] ? guide->member_cdf : nullptr;
   if (plan || aperture) {
     incident.literals.reserve(count);
   }
@@ -390,7 +402,7 @@ static LampIncidence InitDivergentRays(RandomNumberGenerator& rng, const WlParam
         r.w_ *= SampleAperture(*aperture, index, stream, r.d_, r.p_, literal);
       } else {
         uint32_t packed = 0;
-        r.w_ *= divergent::SampleLampPath(*plan, index, stream, r.d_, r.p_, packed, true, guide);
+        r.w_ *= divergent::SampleLampPath(*plan, index, stream, r.d_, r.p_, packed, true, tables, members);
         for (unsigned shift = 0; packed; shift += 8, packed >>= 4) {
           literal |= uint64_t(packed & 15u) << shift;
         }
@@ -1601,8 +1613,7 @@ void Simulator::Run() {
           // device buffer — otherwise the new generation's atomicAdds would mix into
           // the old generation's un-drained accumulation.
           DrainDeviceXyz(backend.get());
-          workspace.lamp_guide.reset();
-          workspace.lamp_aperture.reset();
+          workspace.lamp_proposal.reset();
           workspace.lamp_paths = kInvalidId;
           prev_generation = generation;
         }
@@ -1901,9 +1912,10 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
     for (size_t ci = 0; ci < ms_crystal_cnt && !stop_; ci++) {
       const auto& s = m.setting_[ci];
       std::optional<DivergentEventSampler> divergent_sampler;
-      std::optional<divergent::LampPlan> lamp_plan;
+      std::shared_ptr<const LampWorkerPlan> proposal;
+      const divergent::LampPlan* lamp_plan = nullptr;
       const LampAperture* aperture = nullptr;
-      const divergent::LampGuide* guide = nullptr;
+      const LampGuideSet* guide = nullptr;
       if (divergent_mode) {
         divergent_sampler.emplace(*config.light_source_.lamp_, s.crystal_.axis_);
       }
@@ -2013,7 +2025,10 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
         }
         if (divergent_mode && cn == 0) {
           const auto* simple = std::get_if<SimpleFilterParam>(&s.filter_.param_);
-          const bool raypath = simple && std::holds_alternative<RaypathFilterParam>(*simple);
+          const auto* compound = std::get_if<ComplexFilterParam>(&s.filter_.param_);
+          const bool raypath = (simple && std::holds_alternative<RaypathFilterParam>(*simple)) ||
+                               (compound && config.ActiveLayerCount() == 1 && ms_crystal_cnt == 1 && deterministic &&
+                                detail::FitsComplexDescriptor(*compound));
           // A lamp traces only layer zero, but even dormant layers put the
           // configured scene outside the single-population D65 optimization.
           const bool ordinary_d65 = simple && std::holds_alternative<NoneFilterParam>(*simple) &&
@@ -2036,38 +2051,45 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
             candidate = SampleLampIlluminant(workspace.lamp_cdf, type, *illuminant_unit);
           }
 
-          const char* reason = "requires a simple raypath";
+          const char* reason = "requires a supported raypath filter";
           if (ordinary_d65) {
             wl_param = candidate;
           } else if (raypath) {
-            // Validate the proposed index before adopting it. A rejected
-            // orbit keeps the original stratified wavelength and weight.
-            const auto desc = detail::BuildDeviceFilterDesc(s.filter_, curr_crystal, s.crystal_.axis_);
             const float index = curr_crystal.GetRefractiveIndex(candidate.wl_);
-            reason = MakeLampPlan(s.crystal_.param_, curr_crystal, desc, { { index, candidate.weight_, 0, 0, 0 } },
-                                  ms_crystal_cnt, false, lamp_plan.emplace());
-            const auto& lamp = *config.light_source_.lamp_;
-            lamp_plan->integrate_entry = lamp.integrate_entry_;
-            if (!reason && lamp.guide_direction_) {
-              if (!workspace.lamp_guide) {
-                workspace.lamp_guide = std::make_shared<divergent::LampGuide>(
-                    MakeLampGuide(curr_crystal, *lamp_plan, 1.31f, lamp.direction_seeds_));
+            const bool single = deterministic && ms_crystal_cnt == 1 && config.ActiveLayerCount() == 1;
+            // Keep the regular plan's index guard on every batch. An exotic
+            // wavelength uses its own local decision and cannot poison the cache.
+            const bool reusable = single && LampRegularIndex(index);
+            if (reusable && workspace.lamp_proposal) {
+              proposal = workspace.lamp_proposal;
+            } else {
+              const auto& lamp = *config.light_source_.lamp_;
+              const auto desc = detail::BuildDeviceFilterDesc(s.filter_, curr_crystal, s.crystal_.axis_);
+              auto built = std::make_shared<LampWorkerPlan>();
+              built->reason =
+                  MakeLampPlan(s.crystal_.param_, curr_crystal, desc, { { index, candidate.weight_, 0, 0, 0 } },
+                               ms_crystal_cnt, false, built->paths, compound);
+              built->paths.integrate_entry = lamp.integrate_entry_;
+              if (!built->reason && (lamp.guide_direction_ || compound)) {
+                built->guides = std::make_unique<LampGuideSet>();
+                BuildLampGuides(curr_crystal, built->paths, 1.31f, lamp.direction_seeds_, lamp.guide_direction_,
+                                compound != nullptr, *built->guides);
+              } else if (built->reason && lamp.integrate_entry_ && single) {
+                built->aperture =
+                    MakeLampAperture(curr_crystal, desc, 1.31f, lamp.guide_direction_, lamp.direction_seeds_, compound);
               }
-              guide = workspace.lamp_guide.get();
-            } else if (reason && lamp.integrate_entry_ && deterministic && ms_crystal_cnt == 1 &&
-                       config.ActiveLayerCount() == 1) {
-              if (!workspace.lamp_aperture) {
-                workspace.lamp_aperture =
-                    MakeLampAperture(curr_crystal, desc, 1.31f, lamp.guide_direction_, lamp.direction_seeds_);
+              proposal = std::move(built);
+              if (reusable) {
+                workspace.lamp_proposal = proposal;
               }
-              aperture = workspace.lamp_aperture.get();
             }
-            if (!reason || aperture) {
+            reason = proposal->reason;
+            lamp_plan = reason ? nullptr : &proposal->paths;
+            aperture = proposal->aperture.get();
+            guide = proposal->guides.get();
+            if (lamp_plan || aperture) {
               wl_param = candidate;
             }
-          }
-          if (reason) {
-            lamp_plan.reset();
           }
           if ((lamp_plan || aperture) && !workspace.lamp_root) {
             // Draw once from the Run's worker RNG. Even workers initialized
@@ -2084,7 +2106,8 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
             } else if (reason) {
               ILOG_VERBOSE(logger_, "CPU lamp ordinary tracing: {}", reason);
             } else {
-              ILOG_VERBOSE(logger_, "CPU lamp paths={} regular direction_guide={}", paths, guide != nullptr);
+              ILOG_VERBOSE(logger_, "CPU lamp paths={} regular direction_guide={}", paths,
+                           config.light_source_.lamp_->guide_direction_);
             }
           }
         }
@@ -2111,10 +2134,9 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
         const size_t divergent_root_base = all_data.size_;
         LampIncidence divergent_incident;
         if (divergent_mode) {
-          divergent_incident =
-              InitDivergentRays(rng_, wl_param, curr_ray_num, curr_crystal, curr_crystal_id, buffer_data, all_data,
-                                corrections[ci], lamp_plan ? &*lamp_plan : nullptr, aperture, guide, refractive_index,
-                                workspace.lamp_seed, workspace.lamp_root);
+          divergent_incident = InitDivergentRays(rng_, wl_param, curr_ray_num, curr_crystal, curr_crystal_id,
+                                                 buffer_data, all_data, corrections[ci], lamp_plan, aperture, guide,
+                                                 refractive_index, workspace.lamp_seed, workspace.lamp_root);
         } else if (first_ms) {
           InitRayFirstMs(rng_, config.light_source_.param_, wl_param, curr_ray_num,  // input
                          curr_crystal, curr_crystal_id, s.crystal_.axis_,            // input

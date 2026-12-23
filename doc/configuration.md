@@ -657,7 +657,13 @@ previews can still show more noise in very dark areas or near the lamp center.
 
 **Experimental lamp composition.** The [lamp example](../examples/lamp_lab/README.md)
 uses five optional JSON fields on a lamp. They are absent by default.
-The single-lamp GUI importer refuses such documents to avoid losing data.
+These fields belong to `scene.light_source` in the engine JSON. The native
+single-lamp GUI refuses documents containing them to avoid losing data.
+The separate Lamp Lab editor accepts `3-5 | 1-3` in its path field. It emits
+one `complex` filter per lamp, population and transport term, with a shared
+ray budget for the alternatives. In engine JSON use `"composition": [1, 2]`
+with the IDs of the two `raypath` filters and bind the parent filter to the
+scattering entry.
 
 - `crystal_xy` takes finite increasing `x_min`, `x_max`, `y_min`, `y_max` in world
   units. Intersect the bounds with the range and altitude slab at each placement.
@@ -667,18 +673,20 @@ The single-lamp GUI importer refuses such documents to avoid losing data.
 - `integrate_entry: true` enables conditional entry-area integration. Regular
   prisms use strip integrals for cap-only and parallel-side paths and polygon
   clipping for other supported sequences. Numerically unresolved regular cuts
-  revert to random entry points. The CPU and CUDA backends also clip actual finite faces for a
-  single deterministic prism or pyramid with a positive raypath filter of 2–7
-  hits. Other combinations retain ordinary tracing.
+  revert to random entry points. For one fixed prism or pyramid, CPU and CUDA
+  can also clip the actual finite faces. This covers basal entry, unequal
+  face distances and eligible unions of up to 96 distinct paths of 2–7 hits.
 - `guide_direction: true` requests a 32 by 32 direction proposal based on
   aperture and scalar Fresnel power at reference index 1.31. It enables
   `integrate_entry` when omitted. Explicitly disabling integration at the
   same time is invalid. A uniform mixture component preserves coverage and
   each sample uses the inverse probability from the integer CDF. The trace
-  still uses the sampled wavelength and verifies the face sequence. This
-  experiment supports CPU and CUDA for the geometries above. For a directed
-  CUDA pose with uniform azimuth and roll, it also favors the eight possible
-  roll sectors according to whether the incident-to-exit arc can reach the lamp.
+  still uses the sampled wavelength and verifies the face sequence. For a
+  compound filter on CPU or CUDA, each member gets its own grid. Member
+  selection favors estimated transmitted aperture, keeping one quarter
+  uniform. Weights account for both member and direction probabilities.
+  For a directed CUDA pose with uniform azimuth and roll, the guide favors
+  those of the eight roll sectors whose incident-to-exit arc can reach the lamp.
   One eighth of the proposal stays uniform. Each sector is reweighted by its
   realized integer probability, including those outside the predicted support.
   Collinear events and snow use the original roll draw. Metal keeps
@@ -694,17 +702,33 @@ The single-lamp GUI importer refuses such documents to avoid losing data.
   member or wavelength differs from that used to generate the hints.
 
 **Direct path sampling on CPU, Metal and CUDA.** Rerun the project to
-resample a rare positive raypath such as PBD 3–1–5–8–2. Opening a saved
-preview alone does not recompute it. The gain is more qualifying rays per
-second. A fixed ray budget can take longer and the noise pattern changes.
+resample filtered paths. Opening a saved preview alone does not recompute
+it. Directed sampling can yield more qualifying rays per second even
+when a fixed ray budget takes longer.
 
-The first layer must have one population, a deterministic regular hexagonal
+For the built-in single-path sampler, the first layer must have one
+population, a deterministic regular hexagonal
 prism (six unit face distances, no synchronized scalars, absolute height
 0.05–5 in units of circumdiameter), and one inclusive 2–7 hit raypath
 starting on a side face. All sampled indices of refraction must lie strictly
-between 1.2 and 1.4. All three use ordinary sampling for other cases, including
-basal entry, exclusions, compound filters and orbits that cannot be unfolded in
-full. Verbose logs report the reason or the number of directed literals.
+between 1.2 and 1.4.
+
+**Compound lamp filters on CPU and CUDA.** With one active layer and one
+fixed-shape population, a `complex` filter using `filter_in` can share one
+sampling plan if every OR clause includes a complete 2–7 hit `raypath`.
+The sampler expands one such path per clause using the parent's symmetry
+and removes duplicate sequences. A ray must still satisfy the original
+filter, including any AND conditions. Overlapping clauses count a match once.
+The regular side-entry sampler accepts up to 24 distinct paths without
+either experimental switch. Enable `integrate_entry` for the broader
+finite-face case above.
+
+Exclusions, a clause with only an entry/exit condition, or a union outside
+the enabled sampler's limits keep ordinary tracing for the entire filter.
+Metal uses ordinary tracing for compound filters. On CPU and CUDA, verbose
+logs report `lamp paths=` with the directed member count or `lamp ordinary tracing`
+with the fallback reason. Lamp Lab reports an error if the requested
+optimization was unavailable. Disable both switches to allow ordinary tracing.
 
 The CPU uses the actual wavelength of each physics batch. For a standard
 illuminant, wavelengths are stratified across batches. Metal and CUDA draw
@@ -713,10 +737,10 @@ especially with few CPU batches. Raypath analysis still runs on the CPU
 and records the actual paths admitted by the scene filters before any
 display grouping. An unfiltered search still samples ordinary incidence.
 
-Each root chooses one distinct member of the filter's symmetry orbit. The
-sampler restricts the incident direction and entry point using the unfolded
-side faces. All three backends
-use the number of basal reflections before each side crossing to predict
+Each directed root selects one distinct face sequence. For regular prisms,
+the side-entry sampler restricts the incident direction and entry point
+using the unfolded side faces. When sampling entry height, all three
+backends use the number of basal reflections before each side crossing to predict
 a height interval. They retain a 1/32 chance of drawing from the full height
 and use the full height alone for empty or very narrow intervals. For standard
 illuminants they favor wavelengths with larger spectral power times the length of the XYZ

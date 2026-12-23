@@ -1072,7 +1072,8 @@ __global__ void trace_single_ms_kernel(const float* __restrict__ d_dirs,        
     // Reflected branch → outward exit contribution. cos(refl_dir, entry_nrm)
     // = -cos_theta_e > 0, so the reflected ray leaves the crystal; emit as
     // exit record (mirrors legacy HitSurface external-reflect path).
-    if (w_refl_e > 0.0f) {
+    // Directed literals have at least two hits, so entry reflection cannot contribute.
+    if (!directed && w_refl_e > 0.0f) {
       float rd0 = dir[0] - 2.0f * cos_theta_e * entry_nrm[0];
       float rd1 = dir[1] - 2.0f * cos_theta_e * entry_nrm[1];
       float rd2 = dir[2] - 2.0f * cos_theta_e * entry_nrm[2];
@@ -1315,7 +1316,10 @@ __global__ void trace_single_ms_kernel(const float* __restrict__ d_dirs,        
     // simply emit zero refracted exits at grazing-angle edge cases.
     // TODO: non-convex crystal continuation (refracted ray re-enters) is
     // out of MVP scope.
-    if (!is_tir && w_refr > 0.0f) {
+    // A shorter member of the union can match this prefix. Only the
+    // selected literal owns its exit, even if the physical gate accepts both.
+    const bool last_directed_hit = directed && lamp_clip::Finished(remaining);
+    if ((!directed || last_directed_hit) && !is_tir && w_refr > 0.0f) {
       float sd = sqrtf(fmaxf(dd, 0.0f));
       float fdx = rr * dir[0] - (rr - sd) * cos_theta * nrm[0];
       float fdy = rr * dir[1] - (rr - sd) * cos_theta * nrm[1];
@@ -1424,6 +1428,9 @@ __global__ void trace_single_ms_kernel(const float* __restrict__ d_dirs,        
       }
     }
 
+    if (last_directed_hit) {
+      break;
+    }
     // Reflect along the same bounce; continue with reduced weight.
     dir[0] = dir[0] - 2.0f * cos_theta * nrm[0];
     dir[1] = dir[1] - 2.0f * cos_theta * nrm[1];
@@ -1714,8 +1721,8 @@ __global__ void transit_multi_ms_kernel(
 struct CudaLampPlan {
   const LampAperture* aperture;
   divergent::LampPlan paths;
-  divergent::LampGuide guide;
   uint32_t cdf[kWlPoolSizeMax + 1];
+  LampGuideSet guides;
 };
 static_assert(kWlPoolSizeMax <= lm_pcg::kUniformCount / 16);
 
@@ -1860,8 +1867,10 @@ __global__ void gen_root_kernel(float* __restrict__ d_root_d,           // 3 × 
       factor = lamp_clip::Sample(*lamp_plan->aperture, wl.n_idx, stream, dir, point, bytes);
       literal = lamp_clip::Pack(bytes);
     } else {
-      factor = divergent::SampleLampPath(lamp_plan->paths, wl.n_idx, stream, dir, point, literal, true,
-                                         lamp_plan->guide.cdf[divergent::kLampCells] ? &lamp_plan->guide : nullptr);
+      const auto& guides = lamp_plan->guides;
+      const auto* tables = guides.tables[0].cdf[divergent::kLampCells] ? guides.tables : nullptr;
+      const auto* members = guides.member_cdf[lamp_plan->paths.count] ? guides.member_cdf : nullptr;
+      factor = divergent::SampleLampPath(lamp_plan->paths, wl.n_idx, stream, dir, point, literal, true, tables, members);
     }
     for (uint32_t k = 0; k < 3; ++k) {
       d_root_d[3u * tid + k] = dir[k];
@@ -3919,6 +3928,10 @@ void CudaTraceBackend::Impl::EnsureFilterBuffers(const SessionSpec& spec) {
       const auto& setting = ms.setting_[ci];
       Crystal proto = MakeCrystal(proto_rng, setting.crystal_.param_);
       size_t slot = mi * max_ci + ci;
+      if (const auto* param = std::get_if<ComplexFilterParam>(&setting.filter_.param_);
+          param && !detail::FitsComplexDescriptor(*param)) {
+        throw BackendUnavailableError("Complex filter exceeds device descriptor capacity");
+      }
       descs[slot] = detail::BuildDeviceFilterDesc(setting.filter_, proto, setting.crystal_.axis_);
       if (descs[slot].type == kDeviceFilterTypeComplex) {
         const auto* complex_p = std::get_if<ComplexFilterParam>(&setting.filter_.param_);
@@ -4514,9 +4527,12 @@ void CudaTraceBackend::BeginSession(const SessionSpec& spec) {
       impl_->lamp_directed_ = false;
       impl_->lamp_convex_ = false;
       if (spec.scene->light_source_.lamp_) {
-        CudaLampPlan plan{};
+        auto storage = std::make_unique<CudaLampPlan>();
+        auto& plan = *storage;
+        const auto* compound = spec.scene->ActiveLayerCount() == 1
+                                   ? std::get_if<ComplexFilterParam>(&ms_setting.filter_.param_) : nullptr;
         const char* reason = MakeLampPlan(ms_setting.crystal_.param_, crystal_for_geom, impl_->first_filter_,
-                                          impl_->wl_pool_host_, spec.scene->ms_[0].setting_.size(), false, plan.paths);
+                                          impl_->wl_pool_host_, spec.scene->ms_[0].setting_.size(), false, plan.paths, compound);
         const auto& lamp = *spec.scene->light_source_.lamp_;
         plan.paths.integrate_entry = lamp.integrate_entry_;
         // A deterministic, single-population plan uses the exact same
@@ -4525,7 +4541,7 @@ void CudaTraceBackend::BeginSession(const SessionSpec& spec) {
         if (reason && lamp.integrate_entry_ && IsDeterministic(ms_setting.crystal_.param_) &&
             spec.scene->ms_[0].setting_.size() == 1 && spec.scene->ActiveLayerCount() == 1) {
           aperture = MakeLampAperture(crystal_for_geom, impl_->first_filter_, 1.31f, lamp.guide_direction_,
-                                       lamp.direction_seeds_);
+                                       lamp.direction_seeds_, compound);
         }
         if (reason && !aperture) {
           ILOG_VERBOSE(wl_logger, "CUDA lamp ordinary tracing: {}", reason);
@@ -4534,11 +4550,13 @@ void CudaTraceBackend::BeginSession(const SessionSpec& spec) {
             if (!impl_->d_lamp_aperture_) {
               CheckCuda(cudaMalloc(&impl_->d_lamp_aperture_, sizeof(LampAperture)), "cudaMalloc lamp aperture");
             }
-            CheckCuda(cudaMemcpy(impl_->d_lamp_aperture_, aperture.get(), sizeof(LampAperture),
+            const size_t bytes = offsetof(LampAperture, members) + LampMemberCount(*aperture) * sizeof(lamp_clip::Member);
+            CheckCuda(cudaMemcpy(impl_->d_lamp_aperture_, aperture.get(), bytes,
                                  cudaMemcpyHostToDevice), "cudaMemcpy lamp aperture");
             plan.aperture = impl_->d_lamp_aperture_;
-          } else if (lamp.guide_direction_) {
-            plan.guide = MakeLampGuide(crystal_for_geom, plan.paths, 1.31f, lamp.direction_seeds_);
+          } else if (lamp.guide_direction_ || compound) {
+            BuildLampGuides(crystal_for_geom, plan.paths, 1.31f, lamp.direction_seeds_,
+                            lamp.guide_direction_, compound != nullptr, plan.guides);
           }
           impl_->lamp_directed_ = true;
           impl_->lamp_convex_ = static_cast<bool>(aperture);
@@ -4556,7 +4574,11 @@ void CudaTraceBackend::BeginSession(const SessionSpec& spec) {
           if (!impl_->d_lamp_plan_) {
             CheckCuda(cudaMalloc(&impl_->d_lamp_plan_, sizeof(plan)), "cudaMalloc lamp plan");
           }
-          CheckCuda(cudaMemcpy(impl_->d_lamp_plan_, &plan, sizeof(plan), cudaMemcpyHostToDevice),
+          // Upload only the active prefix of the direction tables.
+          const size_t table_count = compound && lamp.guide_direction_ && plan.paths.count ? plan.paths.count : 1u;
+          const size_t bytes = offsetof(CudaLampPlan, guides) + offsetof(LampGuideSet, tables) +
+                               table_count * sizeof(divergent::LampGuide);
+          CheckCuda(cudaMemcpy(impl_->d_lamp_plan_, &plan, bytes, cudaMemcpyHostToDevice),
                     "cudaMemcpy lamp plan");
         }
       }

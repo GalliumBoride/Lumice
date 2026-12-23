@@ -10,6 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 import lamp_lab as lab
+from lamp_analysis import axis_requirement, prepare
 
 
 class SceneTest(unittest.TestCase):
@@ -52,6 +53,67 @@ class SceneTest(unittest.TestCase):
         scene["guide_direction"] = False
         with self.assertRaises(ValueError):
             lab.choose_backend(scene, "metal")
+
+    def test_multi_path_filter_and_budget(self):
+        scene = lab.load(lab.HERE / "multi_path.json")
+        self.assertEqual(scene["path"], "3-5 | 1-3")
+        self.assertTrue(scene["integrate_entry"] and scene["guide_direction"])
+        for path, symmetry in (("3-5 | 1-3", ""), ("3-5|1-3", "PBD")):
+            with self.subTest(path=path):
+                work = list(lab.terms(dict(scene, path=path, symmetry=symmetry)))
+                self.assertEqual(len(work), 8)
+                self.assertEqual(sum(layer == "snow" for _, layer, _, _ in work), 4)
+                for _, _, _, doc in work:
+                    self.assertEqual(doc["scene"]["ray_num"], scene["rays_per_term"])
+                    self.assertEqual(doc["scene"]["scattering"][0]["entries"][0]["filter"], 3)
+                    self.assertEqual(doc["filter"], [
+                        dict(id=1, type="raypath", raypath=[3, 5], action="filter_in", symmetry=""),
+                        dict(id=2, type="raypath", raypath=[1, 3], action="filter_in", symmetry=""),
+                        dict(id=3, type="complex", composition=[1, 2], action="filter_in", symmetry=symmetry),
+                    ])
+
+    def test_multi_path_diagnostics_and_routing(self):
+        scene = lab.load(lab.HERE / "guided31582.json")
+        scene.update(path="3-5 | 3-4-5-1")
+        scene["populations"][0]["direction_seeds"] = [[.5, .25]]
+        with patch("lamp_analysis._solve_geometry") as solve:
+            planned, domains = prepare(scene, 31, lambda _: None)
+            solve.assert_not_called()
+        self.assertEqual(domains, [])
+        self.assertIsNone(axis_requirement(planned))
+        light = next(lab.terms(planned))[-1]["scene"]["light_source"]
+        self.assertTrue(light["guide_direction"] and light["integrate_entry"])
+        self.assertNotIn("direction_seeds", light)
+        scene["guide_direction"] = False
+        with self.assertRaises(ValueError):
+            lab.choose_backend(scene, "metal")
+        with patch.object(lab.sys, "platform", "darwin"):
+            self.assertEqual(lab.choose_backend(scene, "auto"), "cpu")
+        scene["integrate_entry"] = False
+        self.assertEqual(lab.choose_backend(scene, "metal"), "metal")
+        doc = next(lab.terms(scene))[-1]
+        self.assertNotIn("integrate_entry", doc["scene"]["light_source"])
+        self.assertEqual(doc["filter"][-1]["composition"], [1, 2])
+
+    def test_validate_each_alternative(self):
+        scene = lab.load(lab.HERE / "multi_path.json")
+        for path in ("3-5 |", " | 3-5", "3-5||1-3", "3-5|3--4", "3-5|3-9", "3-5|13-5-2", "3-5|3"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                list(lab.terms(dict(scene, path=path)))
+        with self.assertRaises(ValueError):
+            list(lab.terms(dict(scene, path="3-5|3-4-5-1", max_hits=3)))
+        pyramid = lab.load(lab.HERE / "pyramid1352.json")
+        doc = next(lab.terms(dict(pyramid, path="13-5-2|13-25|13-2-16")))[-1]
+        self.assertEqual(doc["filter"][-1]["composition"], [1, 2, 3])
+
+    def test_multi_path_sampling_fallback(self):
+        doc = next(lab.terms(lab.load(lab.HERE / "multi_path.json")))[-1]
+        for route, error in (("ordinary tracing", "Directed path"), ("paths=2 direction_guide=false", "Direction guide")):
+            log = f"Lamp options: crystal_xy=true\nCPU lamp {route}\nStats: backend=cpu, fell_back=false\n"
+            with self.subTest(route=route), TemporaryDirectory(dir=lab.HERE) as folder, patch.object(
+                    lab.subprocess, "run", return_value=CompletedProcess([], 0, stdout=log.encode())):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    lab.trace("Lumice", doc, Path(folder) / "trace", "cpu", 0)
 
     def test_weighted_terms_and_cli(self):
         scene = lab.load(lab.HERE / "scene.json")

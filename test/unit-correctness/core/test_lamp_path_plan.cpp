@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -302,6 +303,96 @@ TEST(LampPathPlan, IntegratedEntryMatchesFiniteFacesForBasalAndSideExits) {
   }
 }
 
+void AddLampClause(ComplexFilterParam& filter, const std::vector<IdType>& path) {
+  auto& clause = filter.filters_.emplace_back();
+  clause.emplace_back(static_cast<IdType>(filter.filters_.size()), SimpleFilterParam{ RaypathFilterParam{ path } });
+}
+
+void CheckLampMemberTickets(const uint32_t* cdf, uint32_t count) {
+  EXPECT_EQ(cdf[0], 0u);
+  EXPECT_EQ(cdf[count], lm_pcg::kUniformCount);
+  for (uint32_t i = 0; i < count; ++i) {
+    EXPECT_GT(cdf[i + 1], cdf[i]);
+    EXPECT_GE(cdf[i + 1] - cdf[i], lm_pcg::kUniformCount / (4 * count));
+    EXPECT_EQ(dv::LampCdfIndex(cdf, count, cdf[i]), i);
+    EXPECT_EQ(dv::LampCdfIndex(cdf, count, cdf[i + 1] - 1), i);
+  }
+}
+
+TEST(LampPathPlan, CompoundKeepsProperPrefixesAndCountsDuplicatesOnce) {
+  Scene s({ 3, 5 });
+  s.filter.symmetry_ = 0;
+  auto& compound = s.filter.param_.emplace<ComplexFilterParam>();
+  AddLampClause(compound, { 3, 5, 7 });
+  AddLampClause(compound, { 3, 5 });
+  AddLampClause(compound, { 3, 5, 7 });
+  const auto desc = s.Descriptor();
+  const LampLiterals expected{ { 3, 5 }, { 3, 5, 7 } };
+  EXPECT_EQ(ExpandLampLiterals(s.crystal, desc, &compound), expected);
+  ASSERT_EQ(MakeLampPlan(s.prism, s.crystal, desc, s.pool, 1, false, s.plan, &compound), nullptr);
+  ASSERT_EQ(s.plan.count, 2u);
+  EXPECT_EQ(s.plan.paths[1].polygons & 0xffu, s.plan.paths[0].polygons);
+
+  auto guides = std::make_unique<LampGuideSet>();
+  BuildLampGuides(s.crystal, s.plan, 1.31f, {}, false, true, *guides);
+  CheckLampMemberTickets(guides->member_cdf, s.plan.count);
+  EXPECT_EQ(guides->member_cdf[1], lm_pcg::kUniformCount / 2);
+  BuildLampGuides(s.crystal, s.plan, 1.31f, {}, true, true, *guides);
+  CheckLampMemberTickets(guides->member_cdf, s.plan.count);
+  EXPECT_GT(guides->member_cdf[1], lm_pcg::kUniformCount / 2);
+  for (uint32_t i = 0; i < s.plan.count; ++i) {
+    EXPECT_EQ(guides->tables[i].cdf[dv::kLampCells], lm_pcg::kUniformCount);
+  }
+
+  const auto aperture = MakeLampAperture(s.crystal, desc, 1.31f, true, {}, &compound);
+  ASSERT_NE(aperture, nullptr);
+  ASSERT_EQ(LampMemberCount(*aperture), 2u);
+  CheckLampMemberTickets(aperture->member_cdf, 2);
+  EXPECT_GT(aperture->member_cdf[1], lm_pcg::kUniformCount / 2);
+}
+
+TEST(LampPathPlan, CompoundRejectsUnrepresentableClauseCounts) {
+  Scene s({ 3, 5 });
+  auto& compound = s.filter.param_.emplace<ComplexFilterParam>();
+  AddLampClause(compound, { 3, 5 });
+  const auto term = compound.filters_.front().front();
+  compound.filters_.front().resize(255, term);
+  EXPECT_TRUE(detail::FitsComplexDescriptor(compound));
+  compound.filters_.front().push_back(term);
+  EXPECT_FALSE(detail::FitsComplexDescriptor(compound));
+  EXPECT_TRUE(ExpandLampLiterals(s.crystal, s.Descriptor(), &compound).empty());
+  compound.filters_.resize(kDeviceFilterOrClauseSanityCap + 1);
+  compound.filters_.front().resize(1);
+  EXPECT_FALSE(detail::FitsComplexDescriptor(compound));
+}
+
+TEST(LampPathPlan, CompoundCapacityDoesNotDropAnUncoveredTail) {
+  Scene s({ 3, 5 });
+  s.filter.symmetry_ = 0;
+  auto& compound = s.filter.param_.emplace<ComplexFilterParam>();
+  // Generate distinct three-face words, skipping adjacent repetitions.
+  for (IdType a = 3; a <= 8; ++a) {
+    for (IdType b = 3; b <= 8; ++b) {
+      for (IdType c = 3; c <= 8; ++c) {
+        if (a != b && b != c && compound.filters_.size() < kLampUnionCapacity) {
+          AddLampClause(compound, { a, b, c });
+        }
+      }
+    }
+  }
+  const auto full = MakeLampAperture(s.crystal, s.Descriptor(), 1.31f, false, {}, &compound);
+  ASSERT_NE(full, nullptr);
+  ASSERT_EQ(LampMemberCount(*full), kLampUnionCapacity);
+  CheckLampMemberTickets(full->member_cdf, LampMemberCount(*full));
+  AddLampClause(compound, { 3, 5 });
+  const auto desc = s.Descriptor();
+  EXPECT_TRUE(ExpandLampLiterals(s.crystal, desc, &compound).empty());
+  EXPECT_FALSE(MakeLampAperture(s.crystal, desc, 1.31f, false, {}, &compound));
+  s.plan.count = 1;
+  EXPECT_NE(MakeLampPlan(s.prism, s.crystal, desc, s.pool, 1, false, s.plan, &compound), nullptr);
+  EXPECT_EQ(s.plan.count, 0u);
+}
+
 TEST(LampPathPlan, WideCompactFacesRoundTripThroughCudaEntryBuffer) {
   EXPECT_EQ(lamp_clip::First(0u), 0xffffffffu);
   EXPECT_EQ(lamp_clip::Pack(0), 0u);
@@ -313,14 +404,19 @@ TEST(LampPathPlan, WideCompactFacesRoundTripThroughCudaEntryBuffer) {
       }
       uint32_t value = lamp_clip::Pack(path);
       for (unsigned i = 0; i < len; ++i) {
+        EXPECT_FALSE(lamp_clip::Finished(value));
         EXPECT_EQ(lamp_clip::First(value), i ? 19u : first - 1);
         value = lamp_clip::Rest(value);
       }
+      EXPECT_TRUE(lamp_clip::Finished(value));
       EXPECT_EQ(lamp_clip::First(value), 0xffffffffu);
     }
   }
+  EXPECT_TRUE(lamp_clip::Finished(0u));
   // Regular plans retain one nibble per compact face.
   for (auto regular = 0x0828513u; regular; regular >>= 4) {
+    EXPECT_FALSE(lamp_clip::Finished(regular));
+    EXPECT_EQ(lamp_clip::Finished(lamp_clip::Rest(regular)), regular < 16u);
     EXPECT_EQ(lamp_clip::First(regular), dv::LampEntryPolygon(regular));
     EXPECT_EQ(lamp_clip::Rest(regular), regular >> 4);
   }

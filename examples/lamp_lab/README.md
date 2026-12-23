@@ -7,6 +7,7 @@ desktop editors use Tk. From the repository root on Windows run
 ```powershell
 python examples/lamp_lab/lamp_lab.py --gui
 python examples/lamp_lab/lamp_lab.py examples/lamp_lab/scene.json --backend cuda --output build/lamp-images
+python examples/lamp_lab/lamp_lab.py examples/lamp_lab/multi_path.json --backend cuda --output build/lamp-images
 python examples/lamp_lab/lamp_lab.py examples/lamp_lab/path31582.json --backend cpu --output build/lamp-images
 python examples/lamp_lab/verify_scene.py
 python examples/lamp_lab/verify.py --backend cpu
@@ -31,14 +32,32 @@ JSON, the XYZ array, its metadata and a log.
 | Example | Lamp and path selection |
 |---|---|
 | `scene.json` | Two lamps, two adjacent crystal populations and a snow patch. No raypath filter. |
+| `multi_path.json` | The same lamps, populations and snow with a guided union of 3-5 and 1-3. |
 | `path31582.json` | One literal 3-1-5-8-2 with the built-in raypath sampler. |
 | `guided31582.json` | The same literal with experimental entry integration and direction guidance enabled. |
 | `pyramid1352.json` | Guided 13-5-2 on a truncated pyramid with unequal side distances. |
 
 Use the rendering tab to change the path and sampling options. A blank
-path produces an unfiltered scene. With a path, the default symmetry is
-empty (one literal), as in Lumice. Enter `PBD` to request an expanded
-orbit. The sampling options default to off. A request for direction
+path with both sampling switches off produces an unfiltered scene.
+For alternatives, enter `3-5 | 1-3` in the path field or open **双灯多路**.
+Spaces are optional. Each alternative is a complete sequence of faces.
+The compositor sends one native `complex` OR filter per term. Two lamps
+and two populations with snow still cost eight terms, each with its own
+`rays_per_term` budget shared across the alternatives. A ray matching
+more than one alternative contributes once. The contribution table
+reports the union for each lamp, population and transport term.
+
+An empty symmetry selects literal paths. Setting `PBD` on the parent
+applies the same symmetry expansion to all alternatives. Each path must
+fit `max_hits` and the faces available on every population. Entry
+integration requires 2 to 7 faces per path. A union skips the single-path
+height prepass, explicit direction seeds and the axis diagnostic. The
+direction guide remains available for supported unions. If the engine
+falls back to ordinary tracing while integration or guidance was requested,
+the runner reports the missing optimization. Turn both switches off to
+allow ordinary tracing with the same filter.
+
+The sampling options default to off. A request for direction
 guidance implies entry integration when the latter key is absent.
 Explicitly disabling entry integration while requesting a guide is invalid.
 For a controlled comparison, keep the shape, camera, path, symmetry,
@@ -228,7 +247,8 @@ Use `python verify_matrix.py --pyramid cuda --full-sky --output results/sky`
 for full-sphere checks.
 
 Metal supports the built-in lamp estimator and entry integration on
-supported regular prisms. The editor and CLI select CPU in automatic
-mode on macOS when the requested guide or general convex integration
-needs a CPU or CUDA build. An explicit Metal request for either
-unsupported option is rejected before tracing.
+supported single regular prism paths. For a multi-path filter, Metal
+uses ordinary tracing. The editor and CLI select CPU in automatic mode
+on macOS for direction guidance, general convex integration or multi-path
+integration. An explicit Metal request for those optimizations is rejected
+before tracing.

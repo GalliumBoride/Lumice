@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import platform
 
 import numpy as np
@@ -53,6 +54,104 @@ def test_lamp_inactive_layer_and_probability_do_not_change_first_layer_output(tm
     result = run_lumice(["-f", str(config), "-o", str(tmp_path), "--backend", "cpu"])
     assert result.returncode != 0
     assert "Layer 1, Entry 1" in result.stdout + result.stderr
+
+
+@pytest.fixture(params=["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    os.environ.get("LUMICE_HAS_CUDA") != "1", reason="requires an enabled CUDA host"))])
+def lamp_backend(request):
+    return request.param
+
+
+def _compound_lamp(paths):
+    doc = lamp_scene("column", ray_num=65536)
+    doc["scene"]["light_source"].update(
+        altitude=12, azimuth=0, distance=20, radius=.15, extinction=.001, z_min=-1.6)
+    doc["crystal"][0]["shape"]["height"] = 1
+    doc["crystal"][0]["axis"]["zenith"]["std"] = 12
+    doc["render"][0]["view"]["elevation"] = 0
+    doc["filter"] = [dict(id=i, type="raypath", raypath=path, symmetry="", action="filter_in")
+                     for i, path in enumerate(paths, 1)]
+    doc["filter"].append(dict(id=3, type="complex", composition=[1, 2], symmetry="", action="filter_in"))
+    return doc
+
+
+def _filtered_y(tmp_path, backend, doc, filter_id, expected_paths):
+    dest = tmp_path / f"filter-{filter_id}"
+    dest.mkdir()
+    config = dest / "scene.json"
+    case = copy.deepcopy(doc)
+    case["scene"]["scattering"][0]["entries"][0]["filter"] = filter_id
+    config.write_text(json.dumps(case))
+    result = run_lumice(["render", "-f", str(config), "-o", str(dest), "--format", "npy",
+                         "--raw-normalization", "normalized", "--backend", backend, "--seed", "417", "-v"])
+    log = result.stdout + result.stderr
+    assert result.returncode == 0, log
+    assert f"backend={backend}, fell_back=false" in log, log
+    if expected_paths:
+        assert f"lamp paths={expected_paths} " in log, log
+        if case["scene"]["light_source"].get("guide_direction"):
+            assert "direction_guide=true" in log, log
+    else:
+        assert "lamp ordinary tracing:" in log and "lamp paths=" not in log, log
+    meta = json.loads((dest / "img_01.json").read_text())
+    assert meta["normalization"] == "normalized" and meta["sim_ray_num"] == case["scene"]["ray_num"]
+    xyz = np.load(dest / "img_01.npy", allow_pickle=False)
+    assert np.isfinite(xyz).all() and xyz[..., 1].sum() > 0
+    return xyz[..., 1].astype(np.float64)
+
+
+@pytest.mark.parametrize("pyramid", [False, True], ids=["shared_prefix", "guided_pyramid"])
+def test_compound_lamp_disjoint_paths_add_once(tmp_path, lamp_backend, pyramid):
+    doc = _compound_lamp(([13, 5, 2], [13, 25]) if pyramid else ([3, 5], [3, 5, 7]))
+    if pyramid:
+        doc["crystal"][0].update(type="pyramid", shape=dict(
+            prism_h=.45, upper_h=.55, lower_h=.45, upper_wedge_angle=28, lower_wedge_angle=33,
+            face_distance=[1, 1.1, .88, 1, 1.05, .96]))
+        doc["scene"]["light_source"].update(integrate_entry=True, guide_direction=True)
+    else:
+        # The third OR clause overlaps the first. It must not create a second copy.
+        doc["filter"][2]["composition"].append([1, 4])
+        doc["filter"].append(dict(id=4, type="entry_exit", entry=3, exit=5, symmetry=""))
+    a = _filtered_y(tmp_path, lamp_backend, doc, 1, 1)
+    b = _filtered_y(tmp_path, lamp_backend, doc, 2, 1)
+    union = _filtered_y(tmp_path, lamp_backend, doc, 3, 2)
+    # Each single-path run estimates its own contribution, so add rather than average.
+    assert union.sum() == pytest.approx(a.sum() + b.sum(), rel=.06, abs=0)
+    if not pyramid:
+        # 3-5 dominates the total but cannot light the rear hemisphere in this scene.
+        # Check the weak continuation separately so a lost 3-5-7 cannot hide in the tolerance.
+        rear = np.r_[:32, 96:128]
+        assert a[:, rear].sum() == 0 and b[:, rear].sum() > 0
+        assert union[:, rear].sum() == pytest.approx(b[:, rear].sum(), rel=.12, abs=0)
+
+        # A candidate 3-5-7 fails the required exit face 5. The sampler may
+        # propose it, but the full AND gate must reject it before accumulation.
+        doc["filter"].append(dict(id=5, type="complex", composition=[1, [2, 4]],
+                                  symmetry="", action="filter_in"))
+        gated = _filtered_y(tmp_path, lamp_backend, doc, 5, 2)
+        assert gated[:, rear].sum() == 0
+        assert gated.sum() == pytest.approx(a.sum(), rel=.06, abs=0)
+
+
+def test_compound_lamp_uses_parent_symmetry_and_deduplicates(tmp_path, lamp_backend):
+    doc = _compound_lamp(([3, 5], [4, 6]))
+    # The child literals have no symmetry. The parent's six rotations of each coincide.
+    doc["filter"][2]["symmetry"] = "P"
+    union = _filtered_y(tmp_path, lamp_backend, doc, 3, 6)
+    doc["filter"][0]["symmetry"] = "P"
+    reference = _filtered_y(tmp_path, lamp_backend, doc, 1, 6)
+    assert union.sum() == pytest.approx(reference.sum(), rel=.05, abs=0)
+
+
+@pytest.mark.parametrize("excluded", [False, True], ids=["uncovered_clause", "negated_union"])
+def test_compound_lamp_incomplete_coverage_uses_ordinary_trace(tmp_path, lamp_backend, excluded):
+    doc = _compound_lamp(([3, 5], [3, 7]))
+    doc["scene"]["light_source"].update(integrate_entry=True, guide_direction=True)
+    if excluded:
+        doc["filter"][2]["action"] = "filter_out"
+    else:
+        doc["filter"][1] = dict(id=2, type="entry_exit", entry=1, exit=3, symmetry="")
+    _filtered_y(tmp_path, lamp_backend, doc, 3, 0)
 
 
 @pytest.mark.slow

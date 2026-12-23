@@ -37,6 +37,11 @@ LM_FN uint32_t Rest(uint32_t value) {
   return (value & kWide) ? (((value & ~kWide) / kRadix) | kWide) : (value >> 4);
 }
 
+// The wide encoding keeps its tag after consuming its final base-21 digit.
+LM_FN bool Finished(uint32_t value) {
+  return (value & ~kWide) == 0;
+}
+
 constexpr double kPi = 3.14159265358979323846;
 struct Vector3 {
   double x, y, z;
@@ -155,11 +160,12 @@ LM_FN double Reflect(double normal, double n2) {
 // pointers and no allocation or guide construction on the per-ray path.
 struct LampAperture {
   lamp_clip::Face faces[lamp_clip::kFaces];
-  lamp_clip::Member members[divergent::kLampMaxPaths];
+  uint32_t member_cdf[kLampUnionCapacity + 1];
   uint32_t face_count = 0;
   uint32_t member_count = 0;
   double half_surface = 0;
   bool guided = false;
+  lamp_clip::Member members[kLampUnionCapacity];
 };
 static_assert(std::is_trivially_copyable_v<LampAperture> && std::is_standard_layout_v<LampAperture>);
 
@@ -233,9 +239,8 @@ LM_FN float Sample(const LampAperture& plan, float index, lm_pcg::PcgStream& str
   const auto size = plan.member_count;
   // Exact marginal mass for a finite-grid member draw.
   const auto ticket = static_cast<uint32_t>(lm_pcg::pcg_uniform(stream) * lm_pcg::kUniformCount);
-  const auto j = static_cast<uint32_t>((uint64_t(ticket) * size) / lm_pcg::kUniformCount);
-  auto start = [size](uint32_t k) { return (uint64_t(k) * lm_pcg::kUniformCount + size - 1) / size; };
-  const double inverse_member = double(lm_pcg::kUniformCount) / double(start(j + 1) - start(j));
+  const auto j = dv::LampCdfIndex(plan.member_cdf, size, ticket);
+  const double inverse_member = double(lm_pcg::kUniformCount) / double(plan.member_cdf[j + 1] - plan.member_cdf[j]);
   const auto draw = plan.guided ? dv::DrawLampCell(plan.members[j].guide, stream) :
                                   dv::LampDraw{ dv::OpenUniform(stream), dv::OpenUniform(stream), 1 };
   const auto w = Disk(draw.u, draw.v);

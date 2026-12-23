@@ -165,6 +165,15 @@ namespace detail {
 DeviceFilterDesc BuildDeviceFilterDesc(const FilterConfig& config, const Crystal& crystal,
                                        const AxisDistribution& axis_dist);
 
+// Direct C++ callers can bypass the fixed scene ABI limits. Check these
+// before narrowing counts for a device filter or a lamp proposal.
+bool FitsComplexDescriptor(const ComplexFilterParam& p);
+
+// Lower just one predicate with the parent gating, without allocating all
+// unrelated AND terms when selecting a lamp proposal.
+DeviceFilterDesc BuildComplexSubDesc(const SimpleFilterParam& param, const Crystal& crystal,
+                                     const DeviceFilterDesc& parent);
+
 // Append the flat Simple sub-descs of a Complex filter to `out_sub_descs` in
 // OR-clause × AND-term order. The caller must record
 // `start = out_sub_descs.size()` BEFORE this call and write it into the parent

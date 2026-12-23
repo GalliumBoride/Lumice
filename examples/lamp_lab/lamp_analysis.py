@@ -39,7 +39,8 @@ def prepare(scene, boxes, notify):
     """Analyze each shape independently. Never drop rays on a negative result."""
     scene = copy.deepcopy(scene)
     domains = []
-    if not scene.get('guide_direction') or not scene['path'].strip() or not boxes:
+    # A single height domain cannot supply entrance coordinates for a union.
+    if '|' in scene['path'] or not scene.get('guide_direction') or not scene['path'].strip() or not boxes:
         return scene, domains
     for i, pop in enumerate(scene['populations'], 1):
         notify(f'晶群 {i}   ·   求全方向高度范围')
@@ -63,7 +64,7 @@ def axis_requirement(scene):
     The emitting sphere subtends an angular radius asin(radius/distance).
     The azimuth is free. This yields an infimum, never a sampling cutoff.
     """
-    if (scene.get('symmetry', '') or scene['ground']['enabled'] or
+    if ('|' in scene['path'] or scene.get('symmetry', '') or scene['ground']['enabled'] or
             len(scene['lamps']) != 1 or len(scene['populations']) != 1):
         return None
     group, lamp = scene['populations'][0], scene['lamps'][0]
