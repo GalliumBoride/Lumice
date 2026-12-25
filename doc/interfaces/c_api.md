@@ -46,7 +46,8 @@ Link against the `lumice` static library.
 ```c
 // lumice_api_version.h — a leaf header; include it explicitly where the macro is used
 // (lumice_base.h deliberately does not include it, see below)
-#define LUMICE_API_VERSION 505        // ABI version, encoded major*100 + minor (v5.05)
+#define LUMICE_API_VERSION 506        // ABI version, encoded major*100 + minor (v5.06)
+// v5.06 adds SetRenderImageEnabled; existing symbols and layouts are unchanged.
 // v5.04 adds SceneSetExclusiveColors, SetNaturalVisible and FrameGetColorAssignment
 // with LUMICE_ColorAssignment; existing symbols and layouts are unchanged.
 // v5.03 adds GetActiveScatteringLayerCount; existing symbols and layouts are unchanged.
@@ -1199,6 +1200,18 @@ LUMICE_ErrorCode LUMICE_FrameGetRender(const LUMICE_ResultFrame* frame, LUMICE_R
 
 **Sentinel**: the trailing entry has `img_buffer == NULL`. `composite_p99_y` is left at 0 on this
 path and must be ignored. Recommended `max_count`: `LUMICE_MAX_RENDER_RESULTS`.
+
+#### LUMICE_SetRenderImageEnabled (v5.06, `lumice_engine.h`)
+
+```c
+LUMICE_ErrorCode LUMICE_SetRenderImageEnabled(LUMICE_Server* server, int enabled);
+```
+
+Whether acquiring a frame also converts each XYZ plane to the 8-bit picture `LUMICE_FrameGetRender`
+returns. On by default. The conversion is most of the cost of a frame, so a client that draws from
+`LUMICE_FrameGetRawXyz` can turn it off; `LUMICE_FrameGetRender` then returns no results, and the XYZ
+planes, the composite and the statistics are unchanged. Turning it on again rebuilds the next
+acquired frame from the same data.
 
 #### LUMICE_FrameGetComposite
 

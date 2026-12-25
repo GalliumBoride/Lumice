@@ -2457,6 +2457,9 @@ LUMICE_ServerConfig ServerConfigForState(const GuiState& state) {
 void ConstructServerForState(const GuiState& state) {
   const LUMICE_ServerConfig cfg = ServerConfigForState(state);
   g_server = LUMICE_CreateServerEx(&cfg);
+  // The preview, the exports and the saved texture are all made from the XYZ plane, so a frame
+  // must not spend its time on an 8-bit picture nobody here reads.
+  LUMICE_SetRenderImageEnabled(g_server, 0);
   g_server_is_gpu = state.use_gpu_backend;
   // Read back from the config that was actually handed to the constructor, not from the state.
   // The two are the same expression today; assigning the request would make this tracker agree

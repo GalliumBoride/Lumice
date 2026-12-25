@@ -156,6 +156,59 @@ TEST_F(ResultFrameLifetime, CompositePathSurvivesNextSnapshot) {
   LUMICE_ReleaseResultFrame(frame2);
 }
 
+// A client that draws from the XYZ plane can switch the 8-bit picture off. What must hold is that
+// nothing else in the frame notices, and that switching it on again does not leave the client with
+// the frame that was built without it.
+TEST_F(ResultFrameLifetime, WithoutTheRenderImageEverythingElseIsUnchanged) {
+  RunSim();
+  struct Pixels {
+    std::vector<uint8_t> image;
+    std::vector<uint8_t> composite;
+    std::vector<float> xyz;
+  };
+  const auto read = [&] {
+    Pixels out;
+    LUMICE_ResultFrame* frame = nullptr;
+    EXPECT_EQ(LUMICE_AcquireResultFrame(server_, &frame), LUMICE_OK);
+    LUMICE_RenderResult image[2]{};
+    LUMICE_RenderResult composite[2]{};
+    LUMICE_RawXyzResult xyz[2]{};
+    EXPECT_EQ(LUMICE_FrameGetRender(frame, image, 1), LUMICE_OK);
+    EXPECT_EQ(LUMICE_FrameGetComposite(frame, composite, 1), LUMICE_OK);
+    EXPECT_EQ(LUMICE_FrameGetRawXyz(frame, xyz, 1), LUMICE_OK);
+    const auto bytes = [](const LUMICE_RenderResult& r) {
+      return static_cast<size_t>(r.img_width) * static_cast<size_t>(r.img_height) * 3;
+    };
+    if (image[0].img_buffer != nullptr) {
+      out.image.assign(image[0].img_buffer, image[0].img_buffer + bytes(image[0]));
+    }
+    if (composite[0].img_buffer != nullptr) {
+      out.composite.assign(composite[0].img_buffer, composite[0].img_buffer + bytes(composite[0]));
+    }
+    if (xyz[0].xyz_buffer != nullptr) {
+      out.xyz.assign(xyz[0].xyz_buffer, xyz[0].xyz_buffer + static_cast<size_t>(xyz[0].img_width) *
+                                                                static_cast<size_t>(xyz[0].img_height) * 3);
+    }
+    LUMICE_ReleaseResultFrame(frame);
+    return out;
+  };
+
+  const Pixels with = read();
+  ASSERT_FALSE(with.image.empty());
+  ASSERT_FALSE(with.composite.empty());
+  ASSERT_FALSE(with.xyz.empty());
+
+  ASSERT_EQ(LUMICE_SetRenderImageEnabled(server_, 0), LUMICE_OK);
+  const Pixels without = read();
+  EXPECT_TRUE(without.image.empty());
+  EXPECT_EQ(without.composite, with.composite);
+  EXPECT_EQ(without.xyz, with.xyz);
+
+  ASSERT_EQ(LUMICE_SetRenderImageEnabled(server_, 1), LUMICE_OK);
+  EXPECT_EQ(read().image, with.image);
+  EXPECT_EQ(LUMICE_SetRenderImageEnabled(nullptr, 1), LUMICE_ERR_NULL_ARG);
+}
+
 // Mono image + raw XYZ path — same property, different backing (the two pooled
 // RenderConsumer buffers). Both are checked in one case because they are borrowed from two
 // different pools and a fix that covers one can miss the other. The second snapshot comes

@@ -45,7 +45,8 @@ Lumice 的 C API 按能力拆成六个头文件，每个能力一个；按用到
 ```c
 // lumice_api_version.h——叶子头；在使用该宏的文件里显式包含
 //（lumice_base.h 刻意不包含它，原因见下）
-#define LUMICE_API_VERSION 505        // ABI 版本，编码为 major*100 + minor（v5.05）
+#define LUMICE_API_VERSION 506        // ABI 版本，编码为 major*100 + minor（v5.06）
+// v5.06 新增 SetRenderImageEnabled；已有符号和布局不变。
 // v5.04 追加 SceneSetExclusiveColors、SetNaturalVisible、FrameGetColorAssignment
 // 和 LUMICE_ColorAssignment；既有符号及结构体布局不变。
 // v5.03 追加 GetActiveScatteringLayerCount；既有符号及结构体布局不变。
@@ -754,6 +755,16 @@ LUMICE_ErrorCode LUMICE_FrameGetRender(const LUMICE_ResultFrame* frame, LUMICE_R
 
 **哨兵**：末尾条目的 `img_buffer == NULL`。该路径上 `composite_p99_y` 保持为 0，应忽略。
 `max_count` 推荐使用 `LUMICE_MAX_RENDER_RESULTS`。
+
+#### LUMICE_SetRenderImageEnabled（v5.06，`lumice_engine.h`）
+
+```c
+LUMICE_ErrorCode LUMICE_SetRenderImageEnabled(LUMICE_Server* server, int enabled);
+```
+
+取一帧结果时，是否同时把每个 XYZ 平面转换成 `LUMICE_FrameGetRender` 返回的 8 位图像。默认开启。这一步占一帧
+成本的大部分，因此直接用 `LUMICE_FrameGetRawXyz` 绘制的客户端可以关掉它：此后 `LUMICE_FrameGetRender` 不返回
+结果，XYZ 平面、合成图和统计都不变。重新开启后，下一次取得的帧会用同一份数据重建。
 
 #### LUMICE_FrameGetComposite
 

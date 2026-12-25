@@ -337,6 +337,15 @@ typedef struct LUMICE_ColorAssignment_ {
 LUMICE_API LUMICE_ErrorCode LUMICE_FrameGetColorAssignment(const LUMICE_ResultFrame* frame, LUMICE_ColorAssignment* out,
                                                            int max_count);
 
+// Whether acquiring a result frame also converts each renderer's XYZ plane to its 8-bit sRGB
+// picture. On by default. A client that draws from LUMICE_FrameGetRawXyz and never reads
+// LUMICE_FrameGetRender can turn it off: the conversion is most of the cost of a frame. While it is
+// off, LUMICE_FrameGetRender returns no results; the XYZ planes, the composite and the statistics
+// are unchanged. Turning it on again rebuilds the next acquired frame from the same data.
+//
+// Thread safety: same single-owner rule as LUMICE_SetCompositeExposure.
+LUMICE_API LUMICE_ErrorCode LUMICE_SetRenderImageEnabled(LUMICE_Server* server, int enabled);
+
 // Display-time EV for the composite (raypath_color) path only.
 // `ev_total` is applied as `2^ev_total` inside the composite bake — a single scalar shared
 // by every participating color class (per-class renormalization stays structurally excluded;

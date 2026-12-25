@@ -155,6 +155,19 @@ LUMICE_ErrorCode LUMICE_SetRaypathColors(LUMICE_Server* server, const LUMICE_Col
 }
 
 
+LUMICE_ErrorCode LUMICE_SetRenderImageEnabled(LUMICE_Server* server, int enabled) {
+  if (!server) {
+    return LUMICE_ERR_NULL_ARG;
+  }
+  auto err = server->server_->SetRenderImageEnabled(enabled != 0);
+  if (err) {
+    LOG_ERROR("LUMICE_SetRenderImageEnabled failed: {}", err.message);
+    return ns::capi::ToCApiErrorCode(err.code);
+  }
+  return LUMICE_OK;
+}
+
+
 // Display-time EV multiplier for the composite path. See the
 // LUMICE_SetCompositeExposure comment in include/lumice_engine.h for the semantics
 // (single scalar, mono path untouched, snapshot_dirty_ flipped so the next

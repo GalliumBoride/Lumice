@@ -423,6 +423,12 @@ class Server {
   bool BackendFellBack() const;
 
   /**
+   * @brief Whether a snapshot also produces each renderer's 8-bit picture. On by default.
+   * @param enabled false: frames carry the XYZ planes and no render result.
+   */
+  Error SetRenderImageEnabled(bool enabled);
+
+  /**
    * @brief task-345.3: display-time EV multiplier for the composite path only.
    * @param ev_total Total EV (manual + auto) to apply as 2^ev_total inside DoSnapshot Phase 2.
    * @return Error::Success. Mono path is untouched — only the composite result carries the

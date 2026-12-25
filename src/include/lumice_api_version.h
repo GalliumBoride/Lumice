@@ -652,6 +652,7 @@
 // 504: exclusive Colors scene, display and result-frame accessors (additive).
 // 505: recompile scene clients: GridLine 24 -> 36, RenderParam 6460 -> 9560 (pixel strokes,
 // marker-relative circles and custom horizon style).
-#define LUMICE_API_VERSION 505
+// 506: LUMICE_SetRenderImageEnabled (additive).
+#define LUMICE_API_VERSION 506
 
 #endif  // LUMICE_API_VERSION_H_

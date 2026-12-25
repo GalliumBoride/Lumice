@@ -127,6 +127,7 @@ class ServerImpl {
   // snapshot_dirty_ so the next acquired result frame triggers one composite rebake
   // with the new EV. Mono path is untouched (structural AC4).
   Error SetCompositeExposure(float ev_total);
+  void SetRenderImageEnabled(bool enabled);
 
   // Display-time update of the composite-path background colour. `rgb` is ADDITIVE linear RGB (3 floats), added inside
   // DoSnapshot Phase 2 to every pixel the lens actually images. No sim restart,
@@ -381,6 +382,14 @@ class ServerImpl {
   // Read/write both go through consumer_mutex_ so it composes with the
   // display-time class table under one lock.
   float display_ev_total_ = 0.0f;
+
+  // Whether a snapshot converts each renderer's XYZ plane to its 8-bit picture. A client that draws
+  // from the XYZ plane turns this off (LUMICE_SetRenderImageEnabled) and gets no render result.
+  std::atomic<bool> render_image_enabled_{ true };
+  bool IsSkippedRenderImage(const IConsume& consumer) const {
+    return !render_image_enabled_.load(std::memory_order_relaxed) &&
+           dynamic_cast<const RenderConsumer*>(&consumer) != nullptr;
+  }
 
   // Display-time ADDITIVE linear-RGB background for the composite path only. All-zero (default) → adding it is an
   // algebraic no-op → composite behavior is bit-for-bit what it was before this setter existed (the CLI path never
@@ -1803,9 +1812,15 @@ bool ServerImpl::DoSnapshot() {
   }
   {
     for (const auto& c : snapshot_consumers) {
+      if (IsSkippedRenderImage(*c)) {
+        continue;
+      }
       c->PostSnapshot();
     }
     for (const auto& c : snapshot_consumers) {
+      if (IsSkippedRenderImage(*c)) {
+        continue;
+      }
       auto result = c->GetResult();
       if (auto* r = std::get_if<RenderResult>(&result)) {
         // The mono image buffer travels WITH the view: img_buffer_ points into the
@@ -2902,6 +2917,17 @@ Error ServerImpl::SetCompositeExposure(float ev_total) {
 }
 
 
+// =============== ServerImpl::SetRenderImageEnabled ===============
+// Turning it on again must not leave the caller with a frame that was built without the picture,
+// so the next acquired frame is rebuilt from the same accumulators.
+void ServerImpl::SetRenderImageEnabled(bool enabled) {
+  std::lock_guard<TicketMutex> lock(consumer_mutex_);
+  if (render_image_enabled_.exchange(enabled) != enabled) {
+    snapshot_dirty_ = true;
+  }
+}
+
+
 // =============== ServerImpl::SetCompositeBackground ===============
 // Display-time background colour for the composite path. Same shape as
 // SetCompositeExposure: writes one field under
@@ -3137,6 +3163,14 @@ Error Server::SetRaypathColors(const ColorClassDisplay* classes, int class_count
     return Error::ServerNotReady("Server is terminated");
   }
   return impl_->SetRaypathColors(classes, class_count, z_order, mode);
+}
+
+Error Server::SetRenderImageEnabled(bool enabled) {
+  if (!impl_) {
+    return Error::ServerNotReady("Server is terminated");
+  }
+  impl_->SetRenderImageEnabled(enabled);
+  return Error::Success();
 }
 
 Error Server::SetCompositeExposure(float ev_total) {
