@@ -598,6 +598,11 @@ class TraceBackend {
   // unified-memory backends (Metal), which stay here until 312.4.
   virtual bool SupportsThirdClockDrain() const { return false; }
 
+  // Whether the first windows of a generation may end before the batch cap, as
+  // XyzDrainRamp says: a picture sooner, for a few more readbacks. Only for a
+  // backend on which that has been measured. Metal keeps the fixed cap.
+  virtual bool SupportsEarlyDrain() const { return false; }
+
   // Close the session. Releases per-session backend state. Calling any
   // method other than BeginSession after EndSession is undefined.
   virtual void EndSession() = 0;

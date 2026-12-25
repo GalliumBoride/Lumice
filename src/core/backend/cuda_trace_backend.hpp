@@ -151,6 +151,7 @@ class CudaTraceBackend : public TraceBackend {
   // scrum-312: CUDA opts into third-clock drain (persistent device accumulator +
   // display-cadence readback) to shed the per-batch synchronous D2H readback tax.
   bool SupportsThirdClockDrain() const override { return true; }
+  bool SupportsEarlyDrain() const override { return true; }
   bool IsCompatible(const RenderConfig& render) const override;
   // The per-thread landed-weight register array and the device descriptor
   // buffer are fixed-size (kMaxRenderersDeviceCuda, 4); CanUseBackend routes

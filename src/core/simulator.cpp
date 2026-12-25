@@ -1631,7 +1631,10 @@ void Simulator::SimulateOneWavelengthWithBackend(TraceBackend& backend, const Sc
       // residue (at most kXyzFoldEveryBatches batches) the fp32 plane holds, on
       // every drain site (this cap, and the display-cadence drains in Run()),
       // so the tail is never dropped and never folded twice.
-      if (xyz_ramp_.Full(xyz_win_.calls, xyz_drain_batches_, batch_done, XyzDrainRamp::Clock::now())) {
+      const bool full = backend.SupportsEarlyDrain() ?
+                            xyz_ramp_.Full(xyz_win_.calls, xyz_drain_batches_, batch_done, XyzDrainRamp::Clock::now()) :
+                            xyz_win_.calls >= xyz_drain_batches_;
+      if (full) {
         DrainDeviceXyz(&backend);
       } else if (xyz_win_.calls % kXyzFoldEveryBatches == 0) {
         backend.FoldDeviceXyzBatch();

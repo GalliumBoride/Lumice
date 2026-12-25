@@ -8,7 +8,8 @@
 
 namespace lumice {
 
-// Length of each device XYZ drain window, in backend calls. The first window of
+// Length of each device XYZ drain window, in backend calls, for a backend with
+// SupportsEarlyDrain(). The first window of
 // a generation ends with the first batch that finishes kFirstWindow or more
 // after its tracing began, each following one is twice the last, and none is
 // longer than the configured cap.

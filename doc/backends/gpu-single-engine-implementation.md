@@ -18,7 +18,7 @@
 | 编排 | CPU render 为多 worker；Metal/CUDA render 为单 engine。GPU-preferred server 另常备 CPU analysis pool，`num_workers` 在该路由上决定 analysis pool 大小。 |
 | 首层与续传 | Metal/CUDA 默认 device root generation；续传全程 device-resident。`LUMICE_DISABLE_DEVICE_GEN=1` 只保留 host-generation 诊断 fallback。 |
 | 消费 | 两个 GPU 后端都在 exit tail 内做 filter、11 种 forward projection、最多 4 个 renderer 的 XYZ/颜色 lane/曝光锚累加；生产路径不物化逐出射 record。 |
-| 三时钟 | CPU physics batch 128；Metal/CUDA 默认 dispatch 分别 32768/262144；commit 独立；两 GPU 后端都启用 third-clock drain，窗口默认 64 batch；每个 generation 的第一个窗口按时间结束（开始追迹 25 ms 之后完成的第一个 batch），之后逐次加倍到该上限（`core/xyz_drain_ramp.hpp`）：拖动时屏幕上总是第一张图，它的噪点和延迟都由这个窗口决定。CUDA 每 8 batch 将 fp32 XYZ 平面折入 device double 平面。 |
+| 三时钟 | CPU physics batch 128；Metal/CUDA 默认 dispatch 分别 32768/262144；commit 独立；两 GPU 后端都启用 third-clock drain，窗口默认 64 batch。CUDA 上每个 generation 的第一个窗口按时间结束（开始追迹 25 ms 之后完成的第一个 batch），之后逐次加倍到该上限（`core/xyz_drain_ramp.hpp`，`SupportsEarlyDrain()`；Metal 未实测，仍用固定窗口）：拖动时屏幕上总是第一张图，它的噪点和延迟都由这个窗口决定。CUDA 每 8 batch 将 fp32 XYZ 平面折入 device double 平面。 |
 | 用户默认 | GUI 新安装仍默认 CPU；用户可将 GPU 选择保存为机器级 app preference。 |
 
 早期单引擎实现于 2026-06-17 合入；下表保留当时 Metal 验收和后续多 renderer 数据，不充当今天的跨机器性能基准。当前 canonical 吞吐只看 `../testing/performance-testing.md`。
@@ -421,7 +421,7 @@ battery 其余行在 E 下的读数：`cpu_backend_route`（2M rays）+0.019%、
 - `Simulator::kXyzFoldEveryBatches = 8`（`simulator.hpp`，`kDefaultXyzDrainBatches` 旁），**工程常数、不是
   env 旋钮**（`doc/env-var-policy.md` 决策门：它不是用户会想调的行为开关，而是 owner 已裁定的数值）。调用点在
   `SimulateOneWavelengthWithBackend` 的第三时钟分支：`xyz_win_.calls` 自增后，窗口已满（`XyzDrainRamp::Full`：
-  第一个窗口满 25 ms，之后逐次加倍，最后恒为 `xyz_drain_batches_`）⇒ drain；否则 `calls % kXyzFoldEveryBatches == 0` ⇒ `backend.FoldDeviceXyzBatch()`。结束窗口的那个 batch
+  第一个窗口满 25 ms，之后逐次加倍，最后恒为 `xyz_drain_batches_`；Metal 不走 ramp，恒为 `xyz_drain_batches_`）⇒ drain；否则 `calls % kXyzFoldEveryBatches == 0` ⇒ `backend.FoldDeviceXyzBatch()`。结束窗口的那个 batch
   **不**另发 fold——`ReadbackXyzAccum` 的 finalize pass 对 fp32 平面里的残段（≤ 8 batch）做同一件事，且它覆盖
   **每一个** drain 站点（窗口上限、以及 `Run()` 里 producer-pause / generation-change / run-exit 三处显示节拍
   drain），所以尾折只有一个 owner。Metal / host 继承基类 `FoldDeviceXyzBatch() {}` no-op，零改动。
