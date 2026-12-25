@@ -747,16 +747,19 @@ and may be missing or noisy.
 **Ordinary GPU lamps.** CUDA and Metal automatically sample one exit per
 incident ray for eligible D65 point and ball lamps. This lets a running preview
 cover more incident rays in the same time. Faint arcs on plates and columns
-usually look smoother. An existing fixed ray budget finishes sooner but can
+usually look smoother. For the same noise, pyramids, Parry columns and randomly
+oriented prisms take about 1/6 to 1/13 of the time. An existing fixed ray budget finishes sooner but can
 leave more grain, especially in dark areas. Increase the ray count to spend
 the saved time on quality. Relative exposure can shift slightly as more sky
 tiles receive light. Bright spikes near the lamp can still dominate total flux.
 
-This applies to each entry that is an unfiltered fixed prism, with one
-renderer, at most eight hits and no beam. Metal needs that entry to be the
-only one. The pose
-sampler must be active with free azimuth and roll and nonzero `gauss` zenith
-spread. A nonzero `gauss_legacy` spread keeps all exits. Other cases, including path filters, colour groups, capture and analysis, retain their previous sampling. Each positive exit left after any
+On CUDA this applies to each unfiltered entry of a fixed crystal shape, prism
+or pyramid, in any orientation. It needs one renderer, at most eight hits and
+no beam. Metal further needs a prism that is the only entry, with free azimuth
+and roll and a nonzero `gauss` zenith spread narrow enough for the pose
+sampler. A nonzero `gauss_legacy` spread keeps all exits there. Other cases,
+including path filters, colour groups, capture and analysis, retain their
+previous sampling. Each positive exit left after any
 separate two-face integration competes with score `weight^(3/4)`. Each replacement
 and survival has at least one of 2²⁴ tickets. The winner is weighted by the
 inverse of its actual selection probability before the usual four placement

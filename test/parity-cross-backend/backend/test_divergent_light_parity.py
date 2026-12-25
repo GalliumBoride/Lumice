@@ -302,6 +302,7 @@ def test_straight_light_of_any_crystal(case, tmp_path):
     gpu, gpu_var, log = flux(_GPU)
     assert any("lamp transmission mask=255 " in line for line in log)
     assert any("lamp pyramidal transmission mask=4095" in line for line in log) == (case == "pyramid")
+    assert any("CUDA lamp single exit" in line for line in log)
     error = np.sqrt(cpu_var + gpu_var)
     assert abs(cpu - gpu) <= 5 * error + .005 * cpu, (cpu, gpu, error)
 

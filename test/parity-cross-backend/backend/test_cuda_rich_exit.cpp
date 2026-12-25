@@ -328,7 +328,19 @@ TEST(CudaRichExit, OrdinaryLampSingleExitGuards) {
   check(discrete, false);
   auto wide = scene;
   wide.ms_[0].setting_[0].crystal_.axis_.latitude_dist = { DistributionType::kUniform, 90, 180 };
-  check(wide, false);
+  check(wide, true);
+  auto parry = scene;
+  parry.ms_[0].setting_[0].crystal_.axis_.roll_dist = { DistributionType::kGaussian, 0, 1 };
+  check(parry, true);
+  auto pyramid = scene;
+  PyramidCrystalParam shape;
+  shape.h_prs_ = { DistributionType::kNoRandom, 1, 0 };
+  shape.h_pyr_u_ = shape.h_pyr_l_ = { DistributionType::kNoRandom, .4f, 0 };
+  for (auto& d : shape.d_) {
+    d = { DistributionType::kNoRandom, 1, 0 };
+  }
+  pyramid.ms_[0].setting_[0].crystal_.param_ = shape;
+  check(pyramid, true);
   auto point = scene;
   point.light_source_.lamp_->radius_ = 0;
   check(point, true);
