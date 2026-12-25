@@ -101,12 +101,29 @@ inline float HalfBitsToFloat(uint16_t h) {
 
 // The frame's scale: max|xyz| / 32768, so the brightest component quantizes to exactly 2^15. An
 // all-zero (or empty) frame returns 1.0f, which quantizes every component to 0 without dividing
-// by zero. Non-finite inputs are ignored by std::fmax's NaN handling; an Inf would make every
+// by zero. A NaN never wins the comparison below, so it is ignored; an Inf would make every
 // finite component 0 — a frame with an Inf in it is already broken upstream.
+//
+// Eight running maxima under a plain comparison, so that no component waits for the one before it.
+// A single one through std::fmax is moreover a call per component on MSVC, and over a 2048x1024
+// frame it cost more than the rest of the texture upload put together.
 inline float ComputeXyzHalfScale(const float* xyz, size_t n) {
+  constexpr size_t kLanes = 8;
+  float lane_max[kLanes] = {};
+  const size_t whole = n - n % kLanes;
+  for (size_t i = 0; i < whole; i += kLanes) {
+    for (size_t k = 0; k < kLanes; ++k) {
+      const float magnitude = std::fabs(xyz[i + k]);
+      lane_max[k] = magnitude > lane_max[k] ? magnitude : lane_max[k];
+    }
+  }
   float max_abs = 0.0f;
-  for (size_t i = 0; i < n; ++i) {
-    max_abs = std::fmax(max_abs, std::fabs(xyz[i]));
+  for (const float lane : lane_max) {
+    max_abs = lane > max_abs ? lane : max_abs;
+  }
+  for (size_t i = whole; i < n; ++i) {
+    const float magnitude = std::fabs(xyz[i]);
+    max_abs = magnitude > max_abs ? magnitude : max_abs;
   }
   if (!(max_abs > 0.0f) || !std::isfinite(max_abs)) {
     return 1.0f;
@@ -117,8 +134,51 @@ inline float ComputeXyzHalfScale(const float* xyz, size_t n) {
 // out[i] = half(xyz[i] / scale). `scale` must come from ComputeXyzHalfScale over the same buffer
 // (or be the value a file recorded next to the halves it holds); anything else is a second
 // encoding.
+//
+// The blocks are FloatToHalfBits written without branches: all three arms are computed and masks
+// pick one. That is a loop a compiler can vectorize, and it gives the same bits for every float
+// there is. MSVC needs two things for it: loops that touch local arrays only (once this function
+// is inlined it fears that a caller's pointer aliases a local), and the narrowing to 16 bits in a
+// loop of its own.
 inline void QuantizeXyzToHalf(const float* xyz, size_t n, float scale, uint16_t* out) {
-  for (size_t i = 0; i < n; ++i) {
+  constexpr size_t kBlock = 256;
+  constexpr int32_t kF32Inf = 255 << 23;
+  constexpr int32_t kF16MaxAsF32 = (127 + 16) << 23;
+  constexpr int32_t kMinNormalAsF32 = 113 << 23;
+  constexpr int32_t kDenormMagic = ((127 - 15) + (23 - 10) + 1) << 23;  // 0.5f
+  float scaled[kBlock];
+  float shifted[kBlock];
+  int32_t bits[kBlock];
+  int32_t shifted_bits[kBlock];
+  int32_t half[kBlock];
+  const size_t whole = n - n % kBlock;
+  for (size_t i = 0; i < whole; i += kBlock) {
+    std::memcpy(scaled, xyz + i, sizeof(scaled));
+    for (size_t k = 0; k < kBlock; ++k) {
+      scaled[k] /= scale;
+    }
+    for (size_t k = 0; k < kBlock; ++k) {
+      shifted[k] = std::fabs(scaled[k]) + 0.5f;
+    }
+    std::memcpy(bits, scaled, sizeof(bits));
+    std::memcpy(shifted_bits, shifted, sizeof(shifted_bits));
+    for (size_t k = 0; k < kBlock; ++k) {
+      // Each mask is all ones where its condition holds: a subtraction gone negative, sign-extended.
+      const int32_t u = bits[k] & 0x7FFFFFFF;
+      const int32_t is_subnormal = (u - kMinNormalAsF32) >> 31;
+      const int32_t is_over = (kF16MaxAsF32 - 1 - u) >> 31;
+      const int32_t is_nan = (kF32Inf - u) >> 31;
+      const int32_t normal = (u - ((127 - 15) << 23) + 0xFFF + ((u >> 13) & 1)) >> 13;
+      const int32_t subnormal = shifted_bits[k] - kDenormMagic;
+      const int32_t over = 0x7C00 | (is_nan & 0x0200);
+      const int32_t magnitude = (normal & ~(is_subnormal | is_over)) | (subnormal & is_subnormal) | (over & is_over);
+      half[k] = magnitude | ((bits[k] >> 16) & 0x8000);
+    }
+    for (size_t k = 0; k < kBlock; ++k) {
+      out[i + k] = static_cast<uint16_t>(half[k]);
+    }
+  }
+  for (size_t i = whole; i < n; ++i) {
     out[i] = FloatToHalfBits(xyz[i] / scale);
   }
 }

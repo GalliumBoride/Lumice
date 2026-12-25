@@ -2235,13 +2235,27 @@ UploadResult PreviewRenderer::UploadXyzStrips(const XyzUploadInput& input, bool 
     // float-to-half rounding and the attempt-wide scale; held half values pass through unchanged.
     auto pack_strip = [&](uint16_t* out) {
       const size_t offset = static_cast<size_t>(y0) * width * 3;
-      for (size_t i = 0; i < strip_pixels; ++i) {
+      // The codec converts whole blocks at vector speed, and a finished block goes out in one copy:
+      // `out` is usually mapped staging memory, where storing one half at a time takes several times
+      // as long as converting it.
+      constexpr size_t kBlockPixels = 256;
+      uint16_t block[kBlockPixels * 3];
+      uint16_t rgba[kBlockPixels * 4];
+      for (size_t first = 0; first < strip_pixels; first += kBlockPixels) {
+        const size_t pixels = std::min(kBlockPixels, strip_pixels - first);
+        const uint16_t* rgb = block;
         if (input.floats != nullptr) {
-          QuantizeXyzToHalf(input.floats + offset + i * 3, 3, scale, out + i * 4);
+          QuantizeXyzToHalf(input.floats + offset + first * 3, pixels * 3, scale, block);
         } else {
-          std::memcpy(out + i * 4, input.half_bits + offset + i * 3, 3 * sizeof(uint16_t));
+          rgb = input.half_bits + offset + first * 3;
         }
-        out[i * 4 + 3] = 0x3C00;  // IEEE binary16 1.0
+        for (size_t i = 0; i < pixels; ++i) {
+          rgba[i * 4] = rgb[i * 3];
+          rgba[i * 4 + 1] = rgb[i * 3 + 1];
+          rgba[i * 4 + 2] = rgb[i * 3 + 2];
+          rgba[i * 4 + 3] = 0x3C00;  // IEEE binary16 1.0
+        }
+        std::memcpy(out + first * 4, rgba, pixels * 4 * sizeof(uint16_t));
       }
     };
 

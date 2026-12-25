@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <random>
 #include <vector>
@@ -212,6 +213,83 @@ TEST(XyzHalfCodec, ScaleMapsTheBrightestComponentToExactlyTwoToTheFifteenth) {
       EXPECT_LE(std::fabs(back[i] - xyz[i]), std::ldexp(1.0f, -25) * scale) << "subnormal component " << i;
     }
   }
+}
+
+// QuantizeXyzToHalf converts blocks without branching; FloatToHalfBits is what a conversion is. They
+// must agree on every bit pattern, or a buffer's halves would depend on where in it a value sits. The
+// patterns are those where a rounding decision can turn: under every sign and exponent, each leading
+// ten bits of the mantissa with the discarded bits just under, on and just over a tie, and runs of
+// ones around every single bit, where a subnormal half ties.
+TEST(XyzHalfCodec, BlocksEqualTheDefinitionAtEveryRoundingEdge) {
+  std::vector<uint32_t> mantissas;
+  for (uint32_t top = 0; top < 1024; ++top) {
+    for (const uint32_t low : { 0u, 1u, 0xFFFu, 0x1000u, 0x1001u, 0x1FFFu }) {
+      mantissas.push_back(top << 13 | low);
+    }
+  }
+  for (uint32_t bit = 0; bit < 23; ++bit) {
+    for (const uint32_t m : { (1u << bit) - 1, 1u << bit, (1u << bit) + 1 }) {
+      mantissas.push_back(m & 0x7FFFFFu);
+      mantissas.push_back(~m & 0x7FFFFFu);
+    }
+  }
+  std::vector<float> values(mantissas.size());
+  std::vector<uint16_t> halves(mantissas.size());
+  size_t wrong = 0;
+  for (uint32_t sign_exponent = 0; sign_exponent < 512; ++sign_exponent) {
+    for (size_t i = 0; i < values.size(); ++i) {
+      const uint32_t bits = sign_exponent << 23 | mantissas[i];
+      std::memcpy(&values[i], &bits, sizeof(bits));
+    }
+    QuantizeXyzToHalf(values.data(), values.size(), 1.0f, halves.data());
+    for (size_t i = 0; i < values.size(); ++i) {
+      wrong += halves[i] != FloatToHalfBits(values[i]) ? 1 : 0;
+    }
+  }
+  EXPECT_EQ(wrong, 0u);
+}
+
+// Every length has whole blocks and a rest, and nothing may be written past the end.
+TEST(XyzHalfCodec, BlocksCoverEveryLength) {
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<float> u(-3.0f, 40000.0f);
+  std::vector<float> values(1100);
+  for (float& v : values) {
+    v = u(rng);
+  }
+  for (size_t n = 0; n < values.size(); n += n < 520 ? 1 : 37) {
+    std::vector<uint16_t> halves(n + 1, 0xBEEF);
+    QuantizeXyzToHalf(values.data(), n, 1.7f, halves.data());
+    std::vector<uint16_t> expected(n + 1, 0xBEEF);
+    for (size_t i = 0; i < n; ++i) {
+      expected[i] = FloatToHalfBits(values[i] / 1.7f);
+    }
+    EXPECT_TRUE(halves == expected) << "length " << n;
+  }
+}
+
+// The scale is stored in the file and handed to the shader, so the search for it may be written any
+// way that is fast but not any way that is close. The oracle is the definition, one component at a
+// time with std::fmax; the buffers are the ones a grouped search gets wrong: every length around a
+// group boundary, the maximum in any position, NaN beside it, infinities, negatives, subnormals.
+TEST(XyzHalfCodec, ScaleEqualsTheOneByOneDefinitionOnAwkwardBuffers) {
+  constexpr uint32_t kOdd[] = { 0x7FC00000u, 0xFFC00001u, 0x7F800000u, 0xFF800000u, 0x80000000u, 1u, 0x80000001u, 0u };
+  std::mt19937 rng(20261225);
+  int wrong = 0;
+  for (int round = 0; round < 20000; ++round) {
+    std::vector<float> xyz(rng() % 41);
+    for (float& v : xyz) {
+      const uint32_t u = rng() % 4 == 0 ? kOdd[rng() % std::size(kOdd)] : static_cast<uint32_t>(rng());
+      std::memcpy(&v, &u, sizeof(v));
+    }
+    float max_abs = 0.0f;
+    for (const float v : xyz) {
+      max_abs = std::fmax(max_abs, std::fabs(v));
+    }
+    const float expected = max_abs > 0.0f && std::isfinite(max_abs) ? max_abs / 32768.0f : 1.0f;
+    wrong += Bits(ComputeXyzHalfScale(xyz.data(), xyz.size())) != Bits(expected) ? 1 : 0;
+  }
+  EXPECT_EQ(wrong, 0);
 }
 
 TEST(XyzHalfCodec, AllZeroFrameQuantizesToZeroWithoutDividingByZero) {
