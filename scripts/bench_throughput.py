@@ -125,8 +125,8 @@ RAY_NUM_OVERRIDE = 5_000_000
 # (each drain = 64 * dispatch_size rays; CUDA default dispatch 262144 → 16.8M
 # rays/drain; a 20M config only observes ~1.19 drains → most tracing lumps into
 # "setup"). Fix: set ray_num="infinite" for GPU passes so main.cpp's
-# `benchmark` takes the drain-count-driven measurement path (window from drain
-# #1 to drain #(N+1), StopServer, report rate_basis=drain_aligned). Legacy CPU
+# `benchmark` takes the drain-count-driven measurement path (window of N
+# full-size drains, StopServer, report rate_basis=drain_aligned). Legacy CPU
 # stays on RAY_NUM_OVERRIDE (finite) — the legacy denominator must not change
 # (baseline stability policy; see feedback_perf_baseline_is_legacy_cpu). The
 # infinite variant is built by deep-copying the finite variant and overwriting

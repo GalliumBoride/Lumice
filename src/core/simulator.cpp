@@ -495,6 +495,7 @@ void Simulator::Run() {
   xyz_drain_batches_ = env::XyzDrainBatches(logger_, kDefaultXyzDrainBatches);
   geom_clock_ = env::GeomClock(logger_, kSmallBatchRayNum);
   xyz_win_ = XyzDrainWindow{};
+  xyz_ramp_ = XyzDrainRamp{};
   bool warned_no_renders = false;
   bool warned_multi_renderer = false;
   bool warned_compat = false;
@@ -1584,7 +1585,7 @@ void Simulator::SimulateOneWavelengthWithBackend(TraceBackend& backend, const Sc
       // residue (at most kXyzFoldEveryBatches batches) the fp32 plane holds, on
       // every drain site (this cap, and the display-cadence drains in Run()),
       // so the tail is never dropped and never folded twice.
-      if (xyz_win_.calls >= xyz_drain_batches_) {
+      if (xyz_ramp_.Full(generation, xyz_win_.calls, xyz_drain_batches_)) {
         DrainDeviceXyz(&backend);
       } else if (xyz_win_.calls % kXyzFoldEveryBatches == 0) {
         backend.FoldDeviceXyzBatch();

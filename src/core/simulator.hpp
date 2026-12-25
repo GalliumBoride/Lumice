@@ -19,6 +19,7 @@
 #include "core/geo3d.hpp"
 #include "core/math.hpp"
 #include "core/shared/ray_allocation_shared.hpp"
+#include "core/xyz_drain_ramp.hpp"
 #include "util/logger.hpp"
 
 namespace lumice {
@@ -322,6 +323,7 @@ class Simulator {
   XyzDrainWindow xyz_win_;
   static constexpr uint32_t kDefaultXyzDrainBatches = 64;
   uint32_t xyz_drain_batches_ = kDefaultXyzDrainBatches;  // resolved from env at Run() entry
+  XyzDrainRamp xyz_ramp_;                                 // shorter first windows of each generation
   // Cadence of the device-side precision fold (TraceBackend::FoldDeviceXyzBatch)
   // inside a drain window: every this-many batches the backend widens its fp32
   // XYZ plane into a device double plane and restarts the fp32 chain, so no

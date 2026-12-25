@@ -300,6 +300,7 @@ set(LUMICE_LAYER_sim_FILES
   core/trace_ops.cpp
   core/trace_ops.hpp
   core/wl_stratifier.hpp
+  core/xyz_drain_ramp.hpp
   core/worker_projection.cpp
   core/worker_projection.hpp
   server/anchor_consumer.cpp

@@ -24,7 +24,7 @@ namespace lumice {
 constexpr double kMinActiveSec = 1e-4;
 
 enum class RateBasis {
-  kDrainAligned,  // infinite ray_num: rate over the drain #1 -> drain #(N+1) window
+  kDrainAligned,  // infinite ray_num: rate over N full-size drains (DrainWindowTracker)
   kTooFewDrains,  // infinite ray_num, but the window never closed (or degenerated)
   kSteady,        // finite ray_num: rays after the first observed chunk / time after it
   kActiveShort,   // finite ray_num, counter published exactly once: wall-clock lower bound
@@ -48,6 +48,58 @@ constexpr const char* RateBasisName(RateBasis basis) {
   return "wall_fallback";
 }
 
+// Follows the live ray counter of an infinite run and picks the measured window: the first full-size
+// drain, then the poll by which `windows` times its rays have landed on top.
+//
+// The counter moves in whole drains. Their size grows for the first few of a run (XyzDrainRamp,
+// src/core/xyz_drain_ramp.hpp), so a jump larger than any before it restarts the window there.
+// A drain can also come early, when the engine runs out of queued batches; counting rays rather
+// than jumps keeps such a short one from passing for a full one. A coarse poll that merges several
+// drains only widens the window. Both ends are raw counter reads, so the rate is honest either way.
+class DrainWindowTracker {
+ public:
+  explicit DrainWindowTracker(int windows) : windows_(windows) {}
+
+  // Feed every poll. True once, on the poll that closes the window.
+  bool Observe(std::uint64_t rays, double now_sec) {
+    if (closed_ || rays <= last_rays_) {
+      return false;
+    }
+    const std::uint64_t jump = rays - last_rays_;
+    last_rays_ = rays;
+    if (jump > drain_rays_) {
+      drain_rays_ = jump;
+      first_rays_ = rays;
+      first_sec_ = now_sec;
+      return false;
+    }
+    if (Drains() < windows_) {
+      return false;
+    }
+    final_rays_ = rays;
+    final_sec_ = now_sec;
+    closed_ = true;
+    return true;
+  }
+
+  bool Closed() const { return closed_; }
+  // Full-size drains since the window opened.
+  int Drains() const { return drain_rays_ ? static_cast<int>((last_rays_ - first_rays_) / drain_rays_) : 0; }
+  double WindowSec() const { return closed_ ? final_sec_ - first_sec_ : 0.0; }
+  std::uint64_t FirstRays() const { return first_rays_; }
+  std::uint64_t FinalRays() const { return final_rays_; }
+
+ private:
+  int windows_;
+  bool closed_ = false;
+  std::uint64_t drain_rays_ = 0;  // largest jump so far
+  std::uint64_t last_rays_ = 0;
+  std::uint64_t first_rays_ = 0;
+  std::uint64_t final_rays_ = 0;
+  double first_sec_ = 0.0;
+  double final_sec_ = 0.0;
+};
+
 struct RateObservation {
   // Both paths.
   double wall_sec = 0.0;    // run start -> the poll that saw IDLE
@@ -60,10 +112,10 @@ struct RateObservation {
 
   // Infinite-ray_num path (drain_count_mode == true).
   bool drain_count_mode = false;
-  bool window_closed = false;             // drain #(N+1) was observed
-  double drain_window_sec = 0.0;          // drain #1 poll -> drain #(N+1) poll (as a duration)
-  std::uint64_t rays_at_first_drain = 0;  // sim_ray_num at drain #1
-  std::uint64_t rays_at_final_drain = 0;  // sim_ray_num at drain #(N+1)
+  bool window_closed = false;             // DrainWindowTracker::Closed()
+  double drain_window_sec = 0.0;          // opening drain poll -> closing drain poll
+  std::uint64_t rays_at_first_drain = 0;  // sim_ray_num at the opening drain
+  std::uint64_t rays_at_final_drain = 0;  // sim_ray_num at the closing drain
 };
 
 struct RateEstimate {

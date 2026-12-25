@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "util/benchmark_rate.hpp"
 
@@ -155,6 +156,54 @@ TEST(BenchmarkRate, TooFewDrainsWhenTheWindowNeverClosedOrDegenerated) {
     EXPECT_EQ(est.window_sec, 0.0);
     EXPECT_EQ(est.window_rays, 0u);
   }
+}
+
+// The counter of a run whose drains are 1, 2, 4, ... batches long up to a cap of eight, polled
+// once per drain at one second per batch.
+TEST(BenchmarkRate, DrainWindowOpensAtTheFirstFullSizeDrain) {
+  DrainWindowTracker window(3);
+  std::uint64_t rays = 0;
+  EXPECT_FALSE(window.Observe(rays, 0.0));
+  for (const std::uint64_t drain : { 1, 2, 4, 8, 8, 8 }) {
+    rays += drain;
+    EXPECT_FALSE(window.Observe(rays, static_cast<double>(rays)));
+    EXPECT_FALSE(window.Observe(rays, static_cast<double>(rays) + 0.5));  // no new drain at this poll
+  }
+  rays += 8;
+  EXPECT_TRUE(window.Observe(rays, static_cast<double>(rays)));
+  EXPECT_TRUE(window.Closed());
+  EXPECT_EQ(window.Drains(), 3);
+  EXPECT_EQ(window.FirstRays(), 15u);  // 1 + 2 + 4 + 8
+  EXPECT_EQ(window.FinalRays(), 39u);
+  EXPECT_EQ(window.WindowSec(), 24.0);
+  EXPECT_FALSE(window.Observe(rays + 8, 99.0));  // closes once
+  EXPECT_EQ(window.FinalRays(), 39u);
+}
+
+// One poll can see two drains at once, and a drain can come short. Neither may close the window
+// before it holds the requested number of full-size drains.
+TEST(BenchmarkRate, DrainWindowNeverClosesEarlyOnMergedOrShortDrains) {
+  const std::vector<std::vector<std::uint64_t>> runs{ { 3, 4, 16, 8, 8, 8, 8, 8, 8 },
+                                                      { 7, 8, 8, 16, 8, 8, 8, 8, 8, 8 },
+                                                      { 7, 8, 1, 8, 1, 1, 8, 8 } };
+  for (const auto& drains : runs) {
+    DrainWindowTracker window(3);
+    std::uint64_t rays = 0;
+    for (const auto drain : drains) {
+      rays += drain;
+      window.Observe(rays, static_cast<double>(rays));
+    }
+    EXPECT_TRUE(window.Closed());
+    EXPECT_GE(window.FinalRays() - window.FirstRays(), 3u * 8u);
+  }
+}
+
+TEST(BenchmarkRate, DrainWindowStaysOpenUntilEnoughDrainsLanded) {
+  DrainWindowTracker window(3);
+  window.Observe(8, 1.0);
+  window.Observe(16, 2.0);
+  EXPECT_FALSE(window.Closed());
+  EXPECT_EQ(window.WindowSec(), 0.0);
 }
 
 }  // namespace
