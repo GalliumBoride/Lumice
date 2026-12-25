@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include "include/lumice_base.h"
@@ -94,6 +95,10 @@ class ServerPoller {
   // return null before the worker's first publish.
   std::shared_ptr<const PreviewSnapshot> LoadSnapshot() const { return LoadPublished(); }
 
+  // Main thread, between two frames: sleep for `limit`, or until a texture newer than `seen_serial`
+  // is published. A frame limiter that sleeps through the arrival of a picture shows it a frame late.
+  void WaitForTexture(uint64_t seen_serial, std::chrono::milliseconds limit);
+
   // Display-invalidate seam: publish a payload=null copy of the current snapshot so the consumer's
   // upload gate skips this frame (GL keeps the already-uploaded texture — no black flicker). serial
   // is left unchanged so a genuinely new future texture still gets a fresh serial and uploads.
@@ -133,6 +138,9 @@ class ServerPoller {
   // Test-only: reset snapshot-generation tracking so the next PollOnceForTest() treats the
   // server's current generation as new (what Start() does, minus the worker thread).
   void ResetGenerationForTest() { last_generation_ = 0; }
+  std::chrono::milliseconds NextPollDelayForTest(std::chrono::steady_clock::time_point now) const {
+    return NextPollDelay(now);
+  }
 
   // Test-only: pre-match the generation tracker to an arbitrary value (normally the server's
   // CURRENT generation) so the next PollOnceForTest() sees has_new_snapshot == false. Needed to
@@ -180,6 +188,9 @@ class ServerPoller {
 
   void WorkerLoop();
   void PollOnce();
+  // How long the running loop sleeps before its next poll. Worker thread only, like the two members
+  // it reads.
+  std::chrono::milliseconds NextPollDelay(std::chrono::steady_clock::time_point now) const;
 
   // Published-snapshot access helpers. C++17 has no std::atomic<std::shared_ptr<T>>, so we use
   // the C++11 free functions std::atomic_load/atomic_store (deprecated in C++20 but valid here).
@@ -240,6 +251,7 @@ class ServerPoller {
   // update. Consumers never take this lock. The candidate payload is built OUTSIDE this lock; the
   // critical section is pointer/refcount-level only (see PollOnce).
   std::mutex publish_mutex_;
+  std::condition_variable texture_cv_;         // with publish_mutex_: a new texture was published
   std::atomic<uint64_t> texture_serial_{ 0 };  // Monotonic texture serial source (producer side)
   uint64_t last_generation_{ 0 };              // Tracks snapshot generation to detect new data
   // Same role for the analysis result: the generation of the last analysis-list payload materialized.
@@ -274,6 +286,10 @@ class ServerPoller {
   // every completed poll (which would overwrite a good frame with a sparse one — the very
   // flicker the gate exists to prevent), so it must stay in the condition.
   bool uploaded_since_resume_{ false };
+  // Since when the committed run, awaiting_picture_epoch_, has been polled without a picture of its
+  // own; empty once it has one, or while nothing runs.
+  uint64_t awaiting_picture_epoch_{ 0 };
+  std::optional<std::chrono::steady_clock::time_point> awaiting_picture_since_;
 
   // Slow-heartbeat tick counter (see HeartbeatTickCountForTest). Atomic only because tests read it
   // from the main thread while the worker writes it; the worker is its sole writer.

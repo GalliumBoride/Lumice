@@ -20,7 +20,6 @@ __declspec(dllexport) DWORD AmdPowerXpressRequestHighPerformance = 0x00000001;
 #include <cstring>
 #include <string>
 #include <string_view>
-#include <thread>
 
 #include "gui/app.hpp"
 #include "gui/components/viewport_ownership.hpp"
@@ -401,6 +400,8 @@ int main(int argc, char** argv) {
     gui::FinishWindowEventPoll();
 
     // Sync data from background server poller (non-blocking)
+    const auto snapshot = gui::g_server_poller.LoadSnapshot();
+    const uint64_t seen_texture = snapshot ? snapshot->texture_serial : 0;  // for the frame limiter below
     gui::SyncFromPoller();
 
     // Keyboard shortcuts
@@ -528,10 +529,11 @@ int main(int argc, char** argv) {
     // Fallback frame rate limit: prevents busy-wait when VSync fails
     // (known issue on Windows+NVIDIA, GLFW #1559/#2049).
     // When VSync works, SwapBuffers already blocks ~16ms so this sleep is skipped.
+    // It ends early for a new picture: a dragged slider would otherwise get each one a frame late.
     auto frame_end = std::chrono::steady_clock::now();
     auto frame_ms = std::chrono::duration_cast<std::chrono::milliseconds>(frame_end - frame_start).count();
     if (frame_ms < gui::kTargetFrameTimeMs) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(gui::kTargetFrameTimeMs - frame_ms));
+      gui::g_server_poller.WaitForTexture(seen_texture, std::chrono::milliseconds(gui::kTargetFrameTimeMs - frame_ms));
     }
   }
 

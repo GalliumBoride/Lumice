@@ -174,6 +174,14 @@ void ServerPoller::InvalidateStagedTexture() {
   StorePublished(std::move(next));
 }
 
+void ServerPoller::WaitForTexture(uint64_t seen_serial, std::chrono::milliseconds limit) {
+  std::unique_lock<std::mutex> lk(publish_mutex_);
+  texture_cv_.wait_for(lk, limit, [&] {
+    const auto snap = LoadPublished();
+    return snap && snap->payload && snap->texture_serial > seen_serial;
+  });
+}
+
 void ServerPoller::InvalidateAnalysisResult() {
   std::lock_guard<std::mutex> lk(publish_mutex_);
   auto prev = LoadPublished();
@@ -191,7 +199,8 @@ void ServerPoller::SetCalibratedThreshold(unsigned long long threshold) {
 }
 
 // Three cadences, not two (invariant I3, doc/gui/gui-preview-lifecycle-architecture.md §9):
-//   kRunning        — poll every kPollIntervalMs.
+//   kRunning        — poll every kPollIntervalMs, faster while the run owes its first picture
+//                     (NextPollDelay).
 //   kIdleHeartbeat  — poll every kIdleHeartbeatIntervalMs. The run is believed over and drained;
 //                     the heartbeat is the second chance that makes that a BELIEF rather than a
 //                     one-shot verdict. I3's own words: idle may throttle down, but must not fall
@@ -251,7 +260,7 @@ void ServerPoller::WorkerLoop() {
       // Sleep with cv.wait_for so Stop()/~dtor can wake immediately
       // (replaces the old 1ms-increment sleep_for loop)
       std::unique_lock<std::mutex> lk(mutex_);
-      auto sleep_duration = std::chrono::milliseconds(gui::kPollIntervalMs);
+      const auto sleep_duration = NextPollDelay(std::chrono::steady_clock::now());
       cv_.wait_for(lk, sleep_duration, [this] { return state_.load() != State::kRunning; });
     }
   }
@@ -267,6 +276,12 @@ bool ShouldSelfPause(const LUMICE_SimLifecycleResult& lc, const LUMICE_DrainResu
     return false;
   }
   return drain.drained_epoch == lc.epoch && drain.current_epoch == lc.epoch;
+}
+
+std::chrono::milliseconds ServerPoller::NextPollDelay(std::chrono::steady_clock::time_point now) const {
+  const bool first_picture_due =
+      awaiting_picture_since_ && now - *awaiting_picture_since_ < std::chrono::milliseconds(kFirstPicturePollLimitMs);
+  return std::chrono::milliseconds(first_picture_due ? kFirstPicturePollIntervalMs : kPollIntervalMs);
 }
 
 // See doc/rendering/accumulator-consumer-architecture.md §8.1 (polling contract), §8.3 (data flow).
@@ -569,6 +584,8 @@ void ServerPoller::PollOnce() {
 
   // ---- Publish: whole RMW (load prev → decide carry-forward → store) inside publish_mutex_.
   // Critical section is pointer/refcount-level only.
+  unsigned long long pictured_epoch = 0;  // the run that the published texture shows
+  bool has_new_texture = false;
   {
     std::lock_guard<std::mutex> lk(publish_mutex_);
     auto prev = LoadPublished();
@@ -613,7 +630,14 @@ void ServerPoller::PollOnce() {
     // Analysis result: fresh when this poll read a new generation, else carried forward (the
     // consumer dedups on the payload's own generation, so a carry-forward is not a re-adoption).
     next->analysis = new_analysis ? std::move(new_analysis) : (prev ? prev->analysis : nullptr);
+    if (next->payload) {
+      pictured_epoch = next->payload->payload_epoch;
+    }
+    has_new_texture = next->has_new_texture;
     StorePublished(std::move(next));
+  }
+  if (has_new_texture) {
+    texture_cv_.notify_all();
   }
 
   // Throttle down to the slow heartbeat once the run has genuinely completed AND its data has been
@@ -649,6 +673,17 @@ void ServerPoller::PollOnce() {
   // makes the last writer win deterministically instead of this line clobbering either.
   LUMICE_DrainResult drain{};
   LUMICE_GetDrainStatus(server, &drain);
+
+  // drain.current_epoch and not lc.epoch: every commit of a dragged slider follows a picture, so it
+  // tends to land while this very poll is still at work on the run it replaces.
+  const bool superseded = drain.current_epoch != lc.epoch;
+  if ((!superseded && lc.lifecycle != LUMICE_LIFECYCLE_RUNNING) || pictured_epoch == drain.current_epoch) {
+    awaiting_picture_since_.reset();
+  } else if (!awaiting_picture_since_ || awaiting_picture_epoch_ != drain.current_epoch) {
+    awaiting_picture_epoch_ = drain.current_epoch;
+    awaiting_picture_since_ = std::chrono::steady_clock::now();
+  }
+
   if (ShouldSelfPause(lc, drain)) {
     std::lock_guard<std::mutex> lk(mutex_);
     if (state_.load() == State::kRunning) {

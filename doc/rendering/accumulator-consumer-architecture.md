@@ -594,7 +594,7 @@ The worker state machine has **four** states, not three:
 | State | Cadence | Entered by |
 |---|---|---|
 | `kPaused` | untimed wait, zero polling | `Stop()` |
-| `kRunning` | poll every `gui::kPollIntervalMs` | `Start()`, `WakeForRestart()`, `WakeForRefresh()` |
+| `kRunning` | poll every `gui::kPollIntervalMs`; every `gui::kFirstPicturePollIntervalMs` while the run has no picture yet, for at most `gui::kFirstPicturePollLimitMs` | `Start()`, `WakeForRestart()`, `WakeForRefresh()` |
 | `kIdleHeartbeat` | poll every `gui::kIdleHeartbeatIntervalMs` | `PollOnce()`'s own self-pause, from `kRunning` only |
 | `kTerminating` | — | destructor |
 

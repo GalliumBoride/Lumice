@@ -82,6 +82,12 @@ constexpr int kCommitIntervalMs =
          // screen. Once it has one, the next edit is committed at once (RenderSessionPresenter::ShowsRun).
 constexpr int kPollIntervalMs = 20;  // Server poll interval (T_poll, ms). Shorter than VSync frame (16.67ms at 60fps)
                                      // to ensure each frame has fresh data available via LoadSnapshot().
+// Poll interval while a run has not produced its first picture (ms). That picture is what a dragged
+// slider is waiting for, and at kPollIntervalMs it would lie finished for half an interval on average.
+constexpr int kFirstPicturePollIntervalMs = 2;
+// How long a run is polled that fast. A run without a picture by then is a slow one, and asking more
+// often does not bring it sooner.
+constexpr int kFirstPicturePollLimitMs = 500;
 // Slow heartbeat used once the poller believes the run has reached its terminal state and has
 // self-paused (ServerPoller::State::kIdleHeartbeat). Invariant I3's second clause — "idle may
 // throttle to a slow heartbeat, but must never fall so silent it cannot self-heal"

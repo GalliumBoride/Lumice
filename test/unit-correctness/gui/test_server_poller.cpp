@@ -18,9 +18,11 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <future>
+#include <limits>
 #include <memory>
 #include <thread>
 
@@ -743,6 +745,86 @@ TEST_F(ServerPoller, AnUnboundedRunNeverSelfPauses) {
 
   local->Stop();
   LUMICE_StopServer(srv);
+}
+
+// A run that has shown nothing yet is polled fast, because its first picture is what a dragged slider
+// waits for. The quality gate is armed out of reach so that the run cannot show one here, which is
+// also why the two ends of the state are a clock past the limit and a run that is no longer going.
+TEST_F(ServerPoller, ARunWithoutAPictureIsPolledFastForALimitedTime) {
+  ASSERT_TRUE(srv.get() != nullptr);
+  ScopedPoller local;
+  local->SetCalibratedThreshold(std::numeric_limits<LUMICE_RayCount>::max());
+  const auto delay_after = [&local](int ms) {
+    return local->NextPollDelayForTest(std::chrono::steady_clock::now() + std::chrono::milliseconds(ms)).count();
+  };
+  EXPECT_EQ(delay_after(0), gui::kPollIntervalMs) << "nothing runs yet";
+
+  ASSERT_EQ(CommitSceneJson(srv, kInfiniteSceneJson), LUMICE_OK);
+  local->PollOnceForTest(srv);
+  ASSERT_TRUE(local->LoadSnapshot() != nullptr);
+  ASSERT_TRUE(local->LoadSnapshot()->payload == nullptr) << "the gate let a picture through";
+  EXPECT_EQ(delay_after(0), gui::kFirstPicturePollIntervalMs);
+  EXPECT_EQ(delay_after(gui::kFirstPicturePollLimitMs), gui::kPollIntervalMs) << "a slow run is polled fast forever";
+
+  LUMICE_StopServer(srv);
+  local->PollOnceForTest(srv);
+  EXPECT_EQ(delay_after(0), gui::kPollIntervalMs) << "a stopped run is still polled fast";
+}
+
+// The next edit of a dragged slider is committed as soon as this run's picture is on screen, which is
+// while the poll that delivered it, or the one after, is still under way. That poll read the epoch of
+// the run being replaced, and must not sleep at the slow rate through the new run's first picture.
+TEST_F(ServerPoller, ACommitDuringAPollIsPolledFastRightAway) {
+  ASSERT_TRUE(srv.Run(kFiniteSceneJson));
+  ScopedPoller local;
+  const Snapshot before = local.Repoll(srv);
+  ASSERT_TRUE(before != nullptr && before->payload != nullptr);
+  const auto delay = [&local] { return local->NextPollDelayForTest(std::chrono::steady_clock::now()).count(); };
+  ASSERT_EQ(delay(), gui::kPollIntervalMs) << "this run has its picture";
+
+  // The poll reads the old epoch, then waits for the publication lock while the commit goes through.
+  auto publication = gui::ServerPollerTestPeer::HoldPublication(local.get());
+  const uint64_t seen = CurrentEpoch(srv);
+  std::atomic<bool> polling{ false };
+  std::thread poll([&] {
+    polling = true;
+    local->PollOnceForTest(srv);
+  });
+  while (!polling) {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));  // far longer than it needs to reach the lock
+  ASSERT_EQ(CommitSceneJson(srv, kInfiniteSceneJson), LUMICE_OK);
+  ASSERT_NE(CurrentEpoch(srv), seen);
+  publication.unlock();
+  poll.join();
+  EXPECT_EQ(delay(), gui::kFirstPicturePollIntervalMs);
+  LUMICE_StopServer(srv);
+}
+
+TEST_F(ServerPoller, WaitForTextureEndsWithTheNextTexture) {
+  using std::chrono::milliseconds;
+  ScopedPoller local;
+  const auto wait = [&local](uint64_t seen, int limit_ms) {
+    const auto start = std::chrono::steady_clock::now();
+    local->WaitForTexture(seen, milliseconds(limit_ms));
+    return std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - start).count();
+  };
+  constexpr int kShort = 40;
+  constexpr int kLong = 30000;
+  EXPECT_GE(wait(0, kShort), kShort - 1) << "nothing was ever published";
+
+  ASSERT_TRUE(srv.Run(kFiniteSceneJson));
+  const Snapshot shown = local.Repoll(srv);
+  ASSERT_TRUE(shown != nullptr && shown->payload != nullptr);
+  EXPECT_LT(wait(shown->texture_serial - 1, kLong), kLong / 2) << "a texture nobody has seen is waiting";
+  EXPECT_GE(wait(shown->texture_serial, kShort), kShort - 1) << "the texture on screen ended the wait";
+
+  auto waited = std::async(std::launch::async, [&] { return wait(shown->texture_serial, kLong); });
+  std::this_thread::sleep_for(milliseconds(kShort));
+  const Snapshot next = local.Repoll(srv);
+  ASSERT_TRUE(next != nullptr && next->texture_serial > shown->texture_serial);
+  EXPECT_LT(waited.get(), kLong / 2) << "the new texture did not end the wait";
 }
 
 // After self-pausing, the worker keeps a slow heartbeat. Before this, WorkerLoop sat in an untimed
