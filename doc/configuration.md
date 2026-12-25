@@ -647,15 +647,15 @@ overhead/underfoot lamp, zenith and roll must also be continuous. Wide/random la
 overhead lamps use toroid sampling; narrow/frozen zenith or roll use pose closure,
 including smooth nonuniform azimuth. Lamp scenes run on the CPU backend and on the Metal and CUDA backends; a backend without lamp support falls back to CPU.
 
-For an unfiltered D65 lamp with exactly one configured layer and one
-scattering entry, the CPU favors wavelengths that contribute more to XYZ.
-Metal and CUDA do this for each unfiltered lamp population under any
+For a D65 lamp the CPU favors wavelengths that contribute more to XYZ as soon
+as one entry of the first layer has no filter. One wavelength serves the whole
+batch. Metal and CUDA do this for each unfiltered lamp population under any
 standard illuminant, even in a mixture with filtered populations. The
 wavelength probabilities and weight correction are described below.
 Incidence, entry sampling, ray budget and exposure stay unchanged. Short
 previews can still show more noise in very dark areas or near the lamp center.
 
-**CPU horizontal-column sampling.** For an ordinary D65 lamp with one positive entry, one layer and one view, the CPU can select one residual exit per incident root after excluding independently integrated straight transmission. This applies to deterministic regular prisms of height 0.5–2, horizontal Gaussian axes with 0.5–2° spread, and exactly full-turn free azimuth and roll, with at most eight hits. Filters, analysis capture and grouped output retain the full-exit route. The independent transmission eligibility must also hold. Both allocation modes render with corrected placement weights. Only `adaptive` records their first and second moments, including independent samples, with empty roots included in the root denominator.
+**CPU horizontal-column sampling.** For an ordinary D65 lamp and one view, the CPU can select one residual exit per incident root after excluding independently integrated straight transmission. It decides this for each entry of the first layer. This applies to deterministic regular prisms of height 0.5–2, horizontal Gaussian axes with 0.5–2° spread, and exactly full-turn free azimuth and roll, with at most eight hits. Filters, analysis capture and grouped output retain the full-exit route. The independent transmission eligibility must also hold. Both allocation modes render with corrected placement weights. Only `adaptive` records their first and second moments, including independent samples, with empty roots included in the root denominator.
 
 Selection favors cleaner lower wings and arcs for the same waiting time. At the same incident count it can increase noise and leave more dark pixels. The incident count, exposure normalization and configured budget retain their meanings; preview, Continue and screenshot export share the same accumulation. CPU plates retain full exits.
 
@@ -748,11 +748,14 @@ and may be missing or noisy.
 **Ordinary GPU lamps.** CUDA and Metal automatically sample one exit per
 incident ray for eligible D65 point and ball lamps. This lets a running preview
 cover more incident rays in the same time. Faint arcs on plates and columns
-usually look smoother. For the same noise, pyramids, Parry columns and randomly
-oriented prisms take about 1/6 to 1/13 of the time. An existing fixed ray budget finishes sooner but can
+usually look smoother. On CUDA, pyramids, Parry columns and randomly oriented
+prisms reach the same noise in about 1/6 to 1/13 of the time. An existing fixed ray budget finishes sooner but can
 leave more grain, especially in dark areas. Increase the ray count to spend
-the saved time on quality. Relative exposure can shift slightly as more sky
-tiles receive light. Bright spikes near the lamp can still dominate total flux.
+the saved time on quality. Relative exposure can shift as more sky tiles
+receive light. At one million rays, Parry columns and pyramidal plates came out
+0.3 to 0.4 stops darker, a plate and column mixture 0.2, other crystals less
+than 0.1. At sixteen million, Parry columns were 0.15 darker and the rest less
+than 0.1. Absolute exposure does not change. Bright spikes near the lamp can still dominate total flux.
 
 On CUDA this applies to each unfiltered entry of a fixed crystal shape, prism
 or pyramid, in any orientation. It needs one renderer, at most eight hits and
@@ -786,8 +789,8 @@ eight evenly spaced rolls and prefers those that can. Every roll keeps at least
 one chance in 64, and the weight is corrected. The CPU and CUDA also do this for
 unfiltered crystals traced with one exit per ray.
 
-This applies to each entry of the first layer that has a fixed crystal
-shape, prism or pyramid, and a filter with a complete raypath of 2–7
+Direct path sampling applies to each entry of the first layer that has a fixed
+crystal shape, prism or pyramid, and a filter with a complete raypath of 2–7
 hits. The path may start on any face. In a compound filter every
 alternative needs such a raypath, and further conditions joined to it are
 allowed. Together the alternatives may list at most 96 distinct sequences

@@ -36,9 +36,10 @@ namespace lumice {
 // user's lens does not image still counts: the statistic is a property of the
 // scene, not of the frame. For a lamp, count each actual spatial placement
 // (after any exit selection correction) and each separate transmission
-// sample once. Their squared weights describe the estimator that ran. Only
-// a sole entry can switch to single-exit sampling, so that statistic never
-// competes with another entry's all-exit moment.
+// sample once. Their squared weights describe the estimator that ran.
+// Entries of one layer may differ in whether a root places one exit or all of
+// them. The moments still compete fairly, as each is per root of its own
+// estimator.
 //
 // `w` is the weight the exit was accumulated at and `c` is THIS (layer, entry)'s
 // own correction — ComputeRayAllocationCorrection's (p_i/ΣP)/(q_i/ΣQ) for the

@@ -63,7 +63,8 @@ LM_FN float ReplacementProbability(float score, float mass) {
 
 // Conditional on the exits, dividing the winner by its actual interval
 // width preserves each linear contribution by induction. This does not
-// preserve second moments, so entries competing for roots keep all exits.
+// preserve second moments, so the ray allocation tally takes the weights that
+// were placed.
 LM_FN void OfferExit(LM_THREAD LampExit& slot, Vec3 dir, float w, LM_THREAD lm_pcg::PcgStream& stream) {
   if (!(w > 0)) {
     return;
