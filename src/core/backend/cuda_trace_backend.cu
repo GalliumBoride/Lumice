@@ -5019,6 +5019,10 @@ TransmissionPlan CudaTraceBackend::Impl::LaunchCrystalTrace(const LayerExecution
     Logger& log = logger != nullptr ? *logger : GetGlobalLogger();
     ILOG_VERBOSE(log, "CUDA lamp single exit");
   }
+  // With several exits per root the guide costs more than it saves.
+  const auto& roll = ms_setting.crystal_.axis_.roll_dist;
+  divergent_params.guide_roll =
+      (single_exit || crystal.directed) && detail::IsFullTurnUniform(roll.type, roll.spread) ? 1u : 0u;
   const auto trace = single_exit ? trace_single_ms_kernel<true, true> :
                                    (layer.lamp ? trace_single_ms_kernel<true> : trace_single_ms_kernel<false>);
   trace<<<grid, kTraceBlockSize, 0, stream_>>>(

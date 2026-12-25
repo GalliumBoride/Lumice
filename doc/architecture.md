@@ -274,7 +274,9 @@ The single-exit eligibility helpers consume those prepared facts and scene const
 `divergent::SelectSampler` remains the shared CPU/device authority for pose versus toroid
 support. GPU density and incident-proposal packing lives in `backend/divergent_params`.
 The default CPU decision reuses its prepared sampler without constructing a device payload
-or preparing density again. Placement still returns direction, pose, distances and weight
+or preparing density again. `divergent::GuideRoll` picks a feasible roll among eight for
+routes with one exit per root. The CPU passes the choice per call and CUDA through
+`DeviceParams::guide_roll`; Metal compiles without it. Placement still returns direction, pose, distances and weight
 before projection, leaving spatial queries possible at that boundary.
 
 GPU renderer host layout is shared by Metal and CUDA in `core/backend/gpu_renderer_layout.hpp`.

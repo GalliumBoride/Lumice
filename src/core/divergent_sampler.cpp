@@ -28,7 +28,8 @@ float OpenUniform(RandomNumberGenerator& rng) {
 DivergentEventSampler::DivergentEventSampler(const LampParam& lamp, const AxisDistribution& axis)
     : lamp_(MakeDivergentLamp(lamp)), beam_(MakeDivergentBeam(lamp)), medium_(MakeDivergentMedium(lamp)),
       kind_(divergent::SelectSampler(lamp_, DivergentOrientationSupport(axis))), proposal_axis_(axis),
-      density_(PreparedAxisDensity(axis)) {
+      density_(PreparedAxisDensity(axis)),
+      free_roll_(detail::IsFullTurnUniform(axis.roll_dist.type, axis.roll_dist.spread)) {
   ValidateLamp(lamp);
   if (kind_ == divergent::Sampler::kUnsupported) {
     throw std::invalid_argument("unsupported divergent orientation law");
@@ -42,7 +43,8 @@ DivergentEventSampler::DivergentEventSampler(const LampParam& lamp, const AxisDi
   }
 }
 
-DivergentEventSampler::Samples DivergentEventSampler::Sample(divergent::Event event, RandomNumberGenerator& rng) const {
+DivergentEventSampler::Samples DivergentEventSampler::Sample(divergent::Event event, RandomNumberGenerator& rng,
+                                                             bool guide_roll) const {
   Samples result;
   // Keep angular support boundaries on the compensated path.
   const bool allow_native = !beam_.enabled && !density_.ReadsAzimuth();
@@ -71,11 +73,15 @@ DivergentEventSampler::Samples DivergentEventSampler::Sample(divergent::Event ev
       const auto rotation = BuildCrystalRotation(angles[0], angles[1], angles[2]);
       divergent::Mat3 pose{};
       std::copy_n(rotation.GetMat(), 9, pose.m);
+      auto aimed = event;
+      if (guide_roll && free_roll_) {
+        aimed.weight *= divergent::GuideRoll(lamp_, event, OpenUniform(rng), pose);
+      }
       // Preserve the three draws in the same argument positions, even on retry.
       const auto roots = lamp_.radius > 0 ?
-                             divergent::PlaceCpuPose(lamp_, event, pose, angles[0], medium_, allow_native,
+                             divergent::PlaceCpuPose(lamp_, aimed, pose, angles[0], medium_, allow_native,
                                                      OpenUniform(rng), OpenUniform(rng), OpenUniform(rng)) :
-                             divergent::PlaceCpuPose(lamp_, event, pose, angles[0], medium_, allow_native);
+                             divergent::PlaceCpuPose(lamp_, aimed, pose, angles[0], medium_, allow_native);
       for (int i = 0; i < roots.count; ++i) {
         auto p = roots.roots[i];
         const float az_density =

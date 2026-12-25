@@ -946,6 +946,75 @@ TEST(DivergentMath, CpuPoseRetriesCancellationBeforeRejectingEitherLength) {
   }
 }
 
+TEST(DivergentMath, ArcHeightsCountInteriorExtrema) {
+  // Both ends have height 0.6 and the midpoint is the pole.
+  const dv::Vec3 u{ -.8f, 0, .6f }, v{ .8f, 0, .6f }, tu{ .6f, 0, .8f }, tv{ .6f, 0, -.8f };
+  EXPECT_TRUE(dv::ArcReachesHeight({ 0, 0, 1 }, u, v, tu, tv, .95f, 1.f));
+  EXPECT_TRUE(dv::ArcReachesHeight({ 0, 0, -1 }, u, v, tu, tv, -1.f, -.95f));
+  EXPECT_FALSE(dv::ArcReachesHeight({ 0, 0, 1 }, u, v, tu, tv, -1.f, .55f));
+  EXPECT_FALSE(dv::ArcReachesHeight({ 0, 0, -1 }, u, v, tu, tv, -.55f, 1.f));
+  // Heights between the ends, with no point of the arc inside the band.
+  EXPECT_TRUE(dv::ArcReachesHeight({ 1, 0, 0 }, u, v, tu, tv, -.01f, .01f));
+  EXPECT_FALSE(dv::ArcReachesHeight({ 1, 0, 0 }, u, v, tu, tv, .81f, 1.f));
+}
+
+TEST(DivergentMath, GuidedRollKeepsTheUniformLaw) {
+  const dv::Lamp lamp{ { 10, 0, 1 }, .1f };
+  const dv::Event event{ { 1, 0, 0 }, { 0, 1, 0 }, 1 };
+  constexpr uint32_t kTrials = 262144;
+  for (const float latitude : { 0.f, .6f, -1.1f }) {
+    double total = 0, first = 0, second = 0, quarter = 0;
+    uint32_t guided = 0;
+    for (uint32_t j = 0; j < kTrials; ++j) {
+      lm_pcg::PcgStream rng{ 371u, j, 0u };
+      const float roll = 2 * static_cast<float>(kPi) * dv::OpenUniform(rng);
+      dv::Mat3 pose;
+      lm_pcg::build_crystal_rotation_9(.4f, latitude, roll, pose.m);
+      const float up = pose.m[8];
+      const double weight = dv::GuideRoll(lamp, event, dv::OpenUniform(rng), pose);
+      // The turn is about the crystal axis, which therefore stays put.
+      EXPECT_EQ(pose.m[8], up);
+      const double level = std::cos(latitude);
+      const double c = pose.m[6] / level, s = pose.m[7] / level;
+      EXPECT_NEAR(c * c + s * s, 1, 2e-6);
+      guided += weight != 1;
+      total += weight;
+      first += weight * c;
+      second += weight * c * c;
+      quarter += weight * c * s;
+    }
+    EXPECT_GT(guided, kTrials / 2) << latitude;
+    EXPECT_NEAR(total / kTrials, 1, .025) << latitude;
+    EXPECT_NEAR(first / kTrials, 0, .025) << latitude;
+    EXPECT_NEAR(second / kTrials, .5, .025) << latitude;
+    EXPECT_NEAR(quarter / kTrials, 0, .025) << latitude;
+  }
+}
+
+// Everything the guide calls out of reach must have no solution at all, so
+// that the preferred rolls carry the whole light.
+TEST(DivergentMath, RollsOutOfReachHaveNoPlacement) {
+  constexpr uint32_t kTrials = 200000;
+  uint32_t placed = 0, unaimed = 0;
+  for (uint32_t j = 0; j < kTrials; ++j) {
+    lm_pcg::PcgStream rng{ 88u, j, 0u };
+    const dv::Lamp lamp{ { 5, 0, 8 * dv::OpenUniform(rng) - 4 }, .3f };
+    const dv::Event event{ dv::UniformIncident(rng), dv::UniformIncident(rng), 1 };
+    dv::Mat3 pose;
+    lm_pcg::build_crystal_rotation_9(0, 2.4f * dv::OpenUniform(rng) - 1.2f, 6.2831853f * dv::OpenUniform(rng), pose.m);
+    const float ticket = dv::OpenUniform(rng);
+    const float weight = dv::GuideRoll(lamp, event, ticket, pose);
+    const auto sample =
+        dv::SamplePoseLamp(lamp, event, pose, dv::OpenUniform(rng), dv::OpenUniform(rng), dv::OpenUniform(rng));
+    const auto roots = dv::ClosePoseLamp(sample, event, pose, 0);
+    placed += roots.count > 0;
+    // An unaimed roll was drawn with the floor share, which weighs exactly 8.
+    unaimed += roots.count > 0 && weight == 8;
+  }
+  EXPECT_GT(placed, kTrials / 20);
+  EXPECT_EQ(unaimed, 0u);
+}
+
 TEST(DivergentMath, DispatchAndDegeneraciesAreExplicit) {
   EXPECT_EQ(dv::SelectSampler(kLamp, { .5f, .5f, 0 }), dv::Sampler::kToroid);
   EXPECT_EQ(dv::SelectSampler(kLamp, { .01f, .5f, 0 }), dv::Sampler::kPose);

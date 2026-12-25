@@ -22,7 +22,9 @@ class DivergentEventSampler {
   };
   DivergentEventSampler(const LampParam& lamp, const AxisDistribution& axis);
   // Pose draws also use RandomNumberGenerator::GetInstance(); seed both streams for replay.
-  Samples Sample(divergent::Event event, RandomNumberGenerator& rng) const;
+  // `guide_roll` picks each roll among eight. That pays off when a root has one
+  // exit, and costs more than it saves when a root is shared by many.
+  Samples Sample(divergent::Event event, RandomNumberGenerator& rng, bool guide_roll = false) const;
   bool HasBeam() const { return beam_.enabled; }
   divergent::Sampler Kind() const { return kind_; }
 
@@ -34,6 +36,7 @@ class DivergentEventSampler {
   AxisDistribution proposal_axis_;
   AxisPoseDensity density_;
   const LatLut* lat_lut_ = nullptr;  // Process-lifetime shared cache, never owned here.
+  bool free_roll_;                   // Every roll is equally likely.
 };
 
 }  // namespace lumice

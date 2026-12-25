@@ -854,6 +854,7 @@ LM_FN uint32_t LampExitBit(uint32_t length, uint32_t first, uint32_t second, uin
 
 struct DeviceParams {
   uint32_t transmission_mask;
+  uint32_t guide_roll;  // Nonzero only for a roll uniform over a full turn. Unused on Metal.
   Lamp lamp;
   Beam beam;
   Medium medium;
@@ -875,6 +876,86 @@ LM_FN Vec3 UniformIncident(LM_THREAD lm_pcg::PcgStream& rng) {
   const float h = LM_SQRT((1.0f - z) * (1.0f + z));
   return { h * LM_COS(phi), h * LM_SIN(phi), z };
 }
+#if !defined(__METAL_VERSION__)
+// Whether the short arc from u to v has a point m with lo <= k.m <= hi. The
+// unit tangents tu and tv point along the arc at its two ends. An extremum of
+// k.m strictly inside the arc counts.
+LM_FN bool ArcReachesHeight(Vec3 k, Vec3 u, Vec3 v, Vec3 tu, Vec3 tv, float lo, float hi) {
+  const float a = Dot(k, u), b = Dot(k, v);
+  if (LM_FMAX(a, b) >= lo && LM_FMIN(a, b) <= hi) {
+    return true;
+  }
+  const float da = Dot(k, tu), db = Dot(k, tv);
+  const float peak2 = a * a + da * da;
+  if (a < lo) {
+    return da > 0.0f && db < 0.0f && (lo <= 0.0f || peak2 >= lo * lo);
+  }
+  return da < 0.0f && db > 0.0f && (hi >= 0.0f || peak2 >= hi * hi);
+}
+
+// A crystal can pass light on from the lamp to the eye only if the line between
+// them, seen from the crystal, lies on the arc between the incident and the
+// outgoing ray. The height of that line above the horizon is known, so most
+// rolls are ruled out before the azimuth is solved.
+//
+// Compare eight rolls spread evenly from the one in `pose` and turn the pose to
+// one of those that can. The caller must have drawn the roll uniformly from a
+// full turn, which makes each of the eight just as uniform. `ticket` is a fresh
+// uniform. The result weights the event so that its mean is unchanged. Every
+// roll keeps a share, so a rounding error in the test costs noise, never light.
+LM_FN float GuideRoll(Lamp lamp, Event event, float ticket, LM_THREAD Mat3& pose) {
+  // The world vertical in the crystal frame.
+  Vec3 k = { pose.m[6], pose.m[7], pose.m[8] };
+  // About a nearly vertical axis the roll changes little.
+  constexpr float kMinLevel = 0.25f;
+  const Vec3 cross = Cross(event.u, event.v);
+  const float sine2 = Dot(cross, cross);
+  const float d2 = Dot(lamp.center, lamp.center);
+  if (k.x * k.x + k.y * k.y < kMinLevel * kMinLevel || !(sine2 > 1.0e-10f && d2 > lamp.radius * lamp.radius)) {
+    return 1.0f;
+  }
+  // Heights of the directions from any point of the ball to the eye.
+  const float inverse = 1.0f / LM_SQRT(d2);
+  const float z = -lamp.center.z * inverse, s = lamp.radius * inverse;
+  const float c = LM_SQRT((1.0f - s) * (1.0f + s));
+  const float spread = s * LM_SQRT(LM_FMAX(0.0f, (1.0f - z) * (1.0f + z)));
+  const float lo = (z <= -c ? -1.0f : z * c - spread) - 2.0e-5f;
+  const float hi = (z >= c ? 1.0f : z * c + spread) + 2.0e-5f;
+
+  const Vec3 normal = Scale(cross, 1.0f / LM_SQRT(sine2));
+  const Vec3 tu = Cross(normal, event.u), tv = Cross(normal, event.v);
+  constexpr int kRolls = 8;
+  uint32_t mask = 0;
+  int able = 0;
+  for (int i = 0; i < kRolls; ++i) {
+    if (ArcReachesHeight(k, event.u, event.v, tu, tv, lo, hi)) {
+      mask |= 1u << i;
+      ++able;
+    }
+    k = { (k.x + k.y) * 0.70710678f, (k.y - k.x) * 0.70710678f, k.z };
+  }
+  if (able == 0 || able == kRolls) {
+    return 1.0f;
+  }
+  const float even = 1.0f / (8 * kRolls), aimed = even + 7.0f / float(8 * able);
+  int pick = 0;
+  for (; pick < kRolls - 1; ++pick) {
+    ticket -= (mask >> pick) & 1u ? aimed : even;
+    if (ticket < 0.0f) {
+      break;
+    }
+  }
+  const float angle = float(pick) * (2.0f * LM_PI_F / kRolls);
+  const float co = LM_COS(angle), si = LM_SIN(angle);
+  for (int i = 0; i < 9; i += 3) {
+    const float x = pose.m[i], y = pose.m[i + 1];
+    pose.m[i] = x * co + y * si;
+    pose.m[i + 1] = y * co - x * si;
+  }
+  return 1.0f / (kRolls * ((mask >> pick) & 1u ? aimed : even));
+}
+#endif
+
 // All Space-2 physics, including fold-sheet conditional azimuth density, lives
 // here. Backends only filter the event and scatter these placements into planes.
 LM_FN DeviceSamples SampleEvent(DeviceParams params, Event event, LM_THREAD lm_pcg::PcgStream& rng,
@@ -904,11 +985,17 @@ LM_FN DeviceSamples SampleEvent(DeviceParams params, Event event, LM_THREAD lm_p
       lm_pcg::sample_lat_lon_roll(rng, gp, theta, cdf, flip_lut, az, lat, roll, nullptr, &flip);
       Mat3 pose;
       lm_pcg::build_crystal_rotation_9(az, lat, roll, pose.m);
+      Event aimed = event;
+#if !defined(__METAL_VERSION__)
+      if (params.guide_roll != 0u) {
+        aimed.weight *= GuideRoll(params.lamp, event, OpenUniform(rng), pose);
+      }
+#endif
       const PoseRoots roots = params.lamp.radius > 0.0f ?
-                                  ClosePoseLamp(SamplePoseLamp(params.lamp, event, pose, OpenUniform(rng),
+                                  ClosePoseLamp(SamplePoseLamp(params.lamp, aimed, pose, OpenUniform(rng),
                                                                OpenUniform(rng), OpenUniform(rng)),
-                                                event, pose, az) :
-                                  ClosePose(params.lamp.center, event, pose, az, 0);
+                                                aimed, pose, az) :
+                                  ClosePose(params.lamp.center, aimed, pose, az, 0);
       for (int i = 0; i < roots.count; ++i) {
         Placement p = roots.roots[i];
         p.weight = PoseWeight(params.lamp, params.beam, params.medium, p,

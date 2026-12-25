@@ -771,6 +771,12 @@ Directions follow a table of the transmitted entry area, built once per
 scene for the red, middle and blue ends of the spectrum. Every direction
 keeps a nonzero probability, and the weight divides by the one actually used.
 
+Many rolls cannot turn a given ray from the lamp towards the eye at all. When
+the roll is free over the full turn, each placement on these paths compares
+eight evenly spaced rolls and prefers those that can. Every roll keeps at least
+one chance in 64, and the weight is corrected. The CPU and CUDA also do this for
+unfiltered crystals traced with one exit per ray.
+
 This applies to each entry of the first layer that has a fixed crystal
 shape, prism or pyramid, and a filter with a complete raypath of 2–7
 hits. The path may start on any face. In a compound filter every

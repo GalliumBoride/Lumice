@@ -1176,7 +1176,7 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
 
         const auto place = [&](const divergent::Event& event, size_t j) {
           uint32_t chain_id = ChainIdInterningTable::kRootChainId;
-          const auto samples = divergent_sampler->Sample(event, rng_);
+          const auto samples = divergent_sampler->Sample(event, rng_, single || lamp_plan);
           stochastic_orientation_sample_count += DivergentEventSampler::kReuse;
           for (int sample = 0; sample < samples.count; ++sample) {
             const auto& p = samples.placements[sample];
