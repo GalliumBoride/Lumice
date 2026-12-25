@@ -400,6 +400,35 @@ grazing and critical-angle references fixed. Transmission, projected aperture
 and ray directions may vary asymmetrically around the reference. Blur Band
 linearizes the local response. A Gaussian has no sharp cutoff.
 
+### Outline of a path under a lamp
+
+A lamp nearby lights each crystal from a direction of its own, so a path that
+draws a curve under the sun fills an area. In a Lamp scene the **Lamp Outline**
+layer, on by default, draws the lines where that area can end. It needs a path
+of two faces or more and crystals with one or two free axes (Plate, Column,
+Parry, Lowitz).
+
+| Line | Color | What happens there |
+| --- | --- | --- |
+| Lamp Fold | Pink | The image turns back on itself, as at the inner edge of a halo. |
+| Lamp Aperture | Light gray | The finite faces stop passing the light. |
+| Lamp TIR | Blue | An inner reflection starts to be total. |
+| Lamp Entry Grazing | Mint | The lamp's light runs along the entry face. |
+| Lamp Exit Grazing | Orange | The light leaves along the exit face. |
+| Lamp Corner | Violet | Two of these limits meet; crystals with two free axes only. |
+
+Try **3-5** of a regular Column with the lamp 20 m away and 20° up: two dark
+loops open beside the lamp, and the violet line runs around them. Hover a line
+to read the path, the step and face, and how far from the eye its crystals are.
+
+The other edges of the light belong to crystals right at the eye, which see the
+lamp as a sun. **Arc Curves**, **TIR Arcs**, **Entry Grazing** and **Exit
+Grazing** draw those, and fibers and profiles hold for them as well. Lines are
+cut where their crystals would leave the scene's layer or range; the edges made
+by that cut are not drawn. The lamp counts as a point and its beam is ignored.
+A line inside the area marks a place where brightness can jump or peak, not an
+end of the light. **Path Density** adds up parallel light and is off for lamps.
+
 ## Layout and display lifetimes
 
 **TIR Markers** is a display-only preference, off by default and shared by the

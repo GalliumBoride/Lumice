@@ -19,6 +19,21 @@ std::array<comp::Command, 2> GrazingCommands(const InspectorFrame& frame, bool a
   return commands;
 }
 
+comp::Command LampOutlineCommand(const InspectorFrame& frame, bool active) {
+  const bool available =
+      active && frame.input.lamp && frame.model.Curves().dimension <= 2 && frame.input.faces.size() >= 2;
+  return { "lamp_outline",
+           "Lamp Outline",
+           nullptr,
+           available,
+           active && !frame.input.lamp ? "Switch Light Source to Lamp and run Analyze." :
+                                         "Select a path of two faces or more whose crystals have one or two free axes, "
+                                         "such as Plate, Column, Parry or Lowitz.",
+           comp::Command::Role::kToggle,
+           available && frame.display.lamp_outline,
+           "Where this path's light ends in the sky, for a point lamp and the scene's crystal layer and range." };
+}
+
 void DrawInspectorStatus(const InspectorFrame& frame, comp::CanvasRect rect) {
   bool warning = false;
   const auto message = InspectorStatusText(frame, warning);

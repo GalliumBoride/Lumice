@@ -33,60 +33,91 @@ struct SkyProjection {
   }
 };
 
-void DrawGrazing(const InspectorFrame& frame, const SkyProjection& project, comp::PickRequest pick,
-                 comp::CanvasTooltip& hover) {
+std::string MemberWord(const InspectorFrame& frame, int member) {
+  std::string word;
+  for (int face : frame.model.Curves().members[member].faces) {
+    word += (word.empty() ? "" : "-") + std::to_string(face);
+  }
+  return word;
+}
+
+// One line in the sky. `label(i)` names the stretch that ends at node i.
+template <class Label>
+void DrawSkyLine(const std::vector<std::array<double, 3>>& sky, const SkyProjection& project, comp::PickRequest pick,
+                 comp::CanvasTooltip& hover, ImU32 color, const Label& label) {
   auto* ink = ImGui::GetWindowDrawList();
   std::vector<ImVec2> strip;
+  const auto flush = [&] {
+    if (strip.size() >= 2) {
+      ink->AddPolyline(strip.data(), static_cast<int>(strip.size()), color, ImDrawFlags_None, UiPx(1.6));
+    }
+    strip.clear();
+  };
+  bool collapsed = sky.size() > 1;
+  for (size_t i = 0; i < sky.size(); ++i) {
+    const auto b = project(sky[i].data());
+    if (!strip.empty() && !project.Connected(strip.back(), b)) {
+      collapsed = false;
+      flush();
+    }
+    if (!Finite(b)) {
+      collapsed = false;
+      continue;
+    }
+    if (!strip.empty()) {
+      const auto a = strip.back();
+      const float reach = UiPx(5);
+      if (pick.hovered && pick.position.x > std::min(a.x, b.x) - reach &&
+          pick.position.x < std::max(a.x, b.x) + reach && pick.position.y > std::min(a.y, b.y) - reach &&
+          pick.position.y < std::max(a.y, b.y) + reach) {
+        hover.Consider(pick.position, a, b, label(i), 0, reach);
+      }
+      if (std::hypot(a.x - b.x, a.y - b.y) < UiPx(.1)) {
+        continue;
+      }
+      collapsed = false;
+    }
+    strip.push_back(b);
+  }
+  if (collapsed && strip.size() == 1) {
+    ink->AddCircle(strip.front(), UiPx(3), color, 0, UiPx(1.5));
+  }
+  flush();
+}
+
+void DrawGrazing(const InspectorFrame& frame, const SkyProjection& project, comp::PickRequest pick,
+                 comp::CanvasTooltip& hover) {
   for (const auto& line : frame.data.grazing->lines) {
     const auto style = std::find_if(std::begin(kGrazingStyles), std::end(kGrazingStyles),
                                     [&](const auto& s) { return s.kind == line.kind; });
     if (style == std::end(kGrazingStyles) || !frame.display.grazing[style - kGrazingStyles]) {
       continue;
     }
-    std::string label;
-    if (pick.hovered) {
-      std::string word;
-      const auto& faces = frame.model.Curves().members[line.member].faces;
-      for (int face : faces) {
-        word += (word.empty() ? "" : "-") + std::to_string(face);
-      }
-      label = std::string(style->label) + " / " + word;
-      label +=
-          " / step " + std::to_string(line.step + 1) + " (F" + std::to_string(faces[line.step]) + ") / infinite faces";
-    }
-    const auto flush = [&] {
-      if (strip.size() >= 2) {
-        ink->AddPolyline(strip.data(), static_cast<int>(strip.size()), style->ink, ImDrawFlags_None, UiPx(1.6));
-      }
-      strip.clear();
-    };
-    bool collapsed = line.sky.size() > 1;
-    for (const auto& sky : line.sky) {
-      const auto b = project(sky.data());
-      if (!strip.empty() && !project.Connected(strip.back(), b)) {
-        collapsed = false;
-        flush();
-      }
-      if (!Finite(b)) {
-        collapsed = false;
-        continue;
-      }
-      if (!strip.empty()) {
-        const auto a = strip.back();
-        if (pick.hovered) {
-          hover.Consider(pick.position, a, b, label, 0, UiPx(5));
-        }
-        if (std::hypot(a.x - b.x, a.y - b.y) < UiPx(.1)) {
-          continue;
-        }
-        collapsed = false;
-      }
-      strip.push_back(b);
-    }
-    if (collapsed && strip.size() == 1) {
-      ink->AddCircle(strip.front(), UiPx(3), style->ink, 0, UiPx(1.5));
-    }
-    flush();
+    DrawSkyLine(line.sky, project, pick, hover, style->ink, [&](size_t) {
+      return std::string(style->label) + " / " + MemberWord(frame, line.member) + " / step " +
+             std::to_string(line.step + 1) + " (F" +
+             std::to_string(frame.model.Curves().members[line.member].faces[line.step]) + ") / infinite faces";
+    });
+  }
+}
+
+const LampStyle& StyleOf(const presenter::LampLine& line) {
+  return *std::find_if(std::begin(kLampStyles), std::end(kLampStyles) - 1,
+                       [&](const auto& s) { return s.kind == line.kind; });
+}
+
+void DrawLampOutline(const InspectorFrame& frame, const SkyProjection& project, comp::PickRequest pick,
+                     comp::CanvasTooltip& hover) {
+  for (const auto& line : frame.data.lamp->lines) {
+    const auto& style = StyleOf(line);
+    DrawSkyLine(line.sky, project, pick, hover, style.ink, [&](size_t i) {
+      char distance[48];
+      std::snprintf(distance, sizeof(distance), " / crystal %.3g m from the eye", line.distance[i]);
+      return std::string(style.label) + " / " + MemberWord(frame, line.member) +
+             (line.step < 0 ? "" :
+                              " / step " + std::to_string(line.step + 1) + " (F" + std::to_string(line.face) + ")") +
+             distance;
+    });
   }
 }
 
@@ -390,7 +421,12 @@ void DrawAnalyzeSky(const InspectorFrame& frame, const LUMICE_AnnotationView& vi
   if (grazing && frame.data.grazing) {
     DrawGrazing(frame, project, pick, hover);
   }
-  if (show_arc_curves && (!frame.model.Curves().boundaries.empty() || grazing)) {
+  const bool lamp = frame.display.lamp_outline && frame.input.lamp && frame.model.Curves().dimension <= 2 &&
+                    frame.input.faces.size() >= 2;
+  if (lamp && frame.data.lamp) {
+    DrawLampOutline(frame, project, pick, hover);
+  }
+  if (lamp || (show_arc_curves && (!frame.model.Curves().boundaries.empty() || grazing || frame.input.lamp))) {
     ImVec2 position(rect.min.x + UiPx(8), rect.min.y + UiPx(8));
     const auto text_color = ImGui::GetColorU32(ImGuiCol_Text);
     const auto legend = [&](const char* label, ImU32 color, int pattern) {
@@ -413,13 +449,30 @@ void DrawAnalyzeSky(const InspectorFrame& frame, const LUMICE_AnnotationView& vi
       ink->AddText({ position.x + UiPx(24), position.y }, text_color, label);
       position.y += ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemSpacing.y;
     };
-    if (frame.model.LayerVisible(presenter::CurveLayer::kTir)) {
+    if (lamp && (!frame.data.lamp || frame.data.lamp->incomplete || frame.data.lamp->lines.empty())) {
+      legend(!frame.data.lamp            ? (frame.busy ? "Lamp Outline (pending)" : "Lamp Outline (unavailable)") :
+             frame.data.lamp->incomplete ? "Lamp Outline (incomplete)" :
+                                           "Lamp Outline (none in this layer and range)",
+             viz::kLampFold, 3);
+    }
+    if (lamp && frame.data.lamp) {
+      for (const auto& style : kLampStyles) {
+        if (std::any_of(frame.data.lamp->lines.begin(), frame.data.lamp->lines.end(),
+                        [&](const auto& line) { return line.kind == style.kind; })) {
+          legend(style.label, style.ink, 3);
+        }
+      }
+    }
+    if (show_arc_curves && frame.input.lamp) {
+      legend("Arc Curves (crystals at the eye)", viz::kArc, 3);
+    }
+    if (show_arc_curves && frame.model.LayerVisible(presenter::CurveLayer::kTir)) {
       legend("TIR Arcs", viz::kTirArc, 0);
     }
-    if (frame.display.corridor_walls) {
+    if (show_arc_curves && frame.display.corridor_walls) {
       legend("Corridor Walls (geometry)", viz::kCorridorWall, 1);
     }
-    if (frame.display.tir_markers) {
+    if (show_arc_curves && frame.display.tir_markers) {
       legend("TIR Markers (onsets)", viz::kArc, 2);
     }
     if (grazing) {

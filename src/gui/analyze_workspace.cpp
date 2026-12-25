@@ -156,7 +156,8 @@ void DrawPathControls(bool quick_toggles) {
     const components::Command toggles[]{
       { "mc", "MC", nullptr, true, nullptr, components::Command::Role::kToggle, g_canvas_layers.show_mc,
         "Show or hide the Monte Carlo image." },
-      { "path", "Density", nullptr, g_path_active, reason, components::Command::Role::kToggle,
+      { "path", "Density", nullptr, g_path_active && !g_inspector.Input().lamp,
+        g_path_active ? "Path Density is computed for the Sun only." : reason, components::Command::Role::kToggle,
         g_canvas_layers.show_path_density, notice ? notice : "Show selected-path brightness on sky." },
     };
     const float slot_width = ToolbarGroupButtonWidth({ "MC", "Density" });
@@ -171,10 +172,12 @@ void DrawPathControls(bool quick_toggles) {
   }
   const auto& display = g_inspector.Display();
   const auto grazing = views::GrazingCommands(PathFrame(), g_path_active);
+  const bool density = g_path_active && !g_inspector.Input().lamp;
+  const char* density_reason = g_path_active ? "Path Density is computed for the Sun only." : reason;
   const components::Command layers[]{
     { "mc", "MC Image", nullptr, true, nullptr, components::Command::Role::kToggle, g_canvas_layers.show_mc,
       "Show or hide the Monte Carlo image." },
-    { "density", "Path Density", nullptr, g_path_active, reason, components::Command::Role::kToggle,
+    { "density", "Path Density", nullptr, density, density_reason, components::Command::Role::kToggle,
       g_canvas_layers.show_path_density, notice ? notice : "Show selected-path brightness on sky." },
     { "arcs", "Arc Curves", nullptr, g_path_active, reason, components::Command::Role::kToggle, g_arc_curves,
       "Show or hide raypath arc curves." },
@@ -193,6 +196,7 @@ void DrawPathControls(bool quick_toggles) {
       display.optical_bounds, "Show optical bounds and closed radial critical rings." },
     grazing[0],
     grazing[1],
+    views::LampOutlineCommand(PathFrame(), g_path_active),
   };
   if (const auto changed =
           components::DrawOverlayMenu("canvas_layers", { layers, std::size(layers) }, "Layers###canvas_layers")) {
@@ -225,11 +229,12 @@ void DrawPathControls(bool quick_toggles) {
       }
       default: {
         InspectorEdit edit;
-        edit.kind = *changed == 3 ? InspectorEdit::Kind::kBlur :
-                    *changed == 4 ? InspectorEdit::Kind::kChromatic :
-                    *changed == 5 ? InspectorEdit::Kind::kTirMarkers :
-                    *changed == 7 ? InspectorEdit::Kind::kCorridorWalls :
-                                    InspectorEdit::Kind::kOpticalBounds;
+        edit.kind = *changed == 3  ? InspectorEdit::Kind::kBlur :
+                    *changed == 4  ? InspectorEdit::Kind::kChromatic :
+                    *changed == 5  ? InspectorEdit::Kind::kTirMarkers :
+                    *changed == 7  ? InspectorEdit::Kind::kCorridorWalls :
+                    *changed == 11 ? InspectorEdit::Kind::kLampOutline :
+                                     InspectorEdit::Kind::kOpticalBounds;
         edit.enabled = !layers[*changed].selected;
         g_inspector.Apply(edit);
         break;
@@ -335,7 +340,7 @@ void DrawAnalyzeToolbar(GuiState& state, float width) {
     int valid = 0;
     if (LUMICE_UnprojectPixel(&view, 256, 256, direction.data(), &valid) != LUMICE_OK || !valid) {
       double sun[3];
-      AltAzToDir(static_cast<double>(state.sun.altitude), 0.0, sun);
+      AltAzToDir(static_cast<double>(ActiveLightAltitude(state)), 0.0, sun);
       std::copy(sun, sun + 3, direction.begin());
     }
     list.SetConeCenter(direction, true);
@@ -912,7 +917,8 @@ void CaptureAnalysisScene(GuiState& state, const LUMICE_RaypathAnalysisRequest& 
   list.SetBudget(parameters.ray_num_millions, parameters.infinite);
   state.analysis.started = true;
   state.analysis.frozen_crystals = state.crystals;
-  state.analysis.frozen_sun_altitude = state.sun.altitude;
+  state.analysis.frozen_light_altitude = ActiveLightAltitude(state);
+  state.analysis.frozen_lamp = state.use_lamp ? std::optional(state.lamp) : std::nullopt;
   state.analysis.frozen_core_to_pool.clear();
   for (const auto& [pool, core] : ComputeCrystalPoolToCoreIdMap(state)) {
     state.analysis.frozen_core_to_pool.emplace(core, pool);
@@ -980,9 +986,22 @@ std::optional<presenter::InspectorInput> AnalysisInspectorInput(const GuiState& 
   // Scene wire angles are zenith; the analytic capability explicitly consumes latitude.
   input.law.latitude.center = 90.0f - wire.zenith.center;
   double sun[3];
-  AltAzToDir(static_cast<double>(state.analysis.frozen_sun_altitude), 0.0, sun);
+  AltAzToDir(static_cast<double>(state.analysis.frozen_light_altitude), 0.0, sun);
   // Analytic source/sky vectors point at the sky; the engine helper returns propagation.
   std::transform(sun, sun + 3, input.sun.begin(), [](double value) { return -value; });
+  if (const auto& lamp = state.analysis.frozen_lamp) {
+    auto& seen = input.lamp.emplace();
+    seen.distance = lamp->distance;
+    if (lamp->range > 0) {
+      seen.range = lamp->range;
+    }
+    if (lamp->has_z_min) {
+      seen.low = lamp->z_min;
+    }
+    if (lamp->has_z_max) {
+      seen.high = lamp->z_max;
+    }
+  }
   // Explicit red/blue endpoint comparison, not a reweighting of the captured MC spectrum.
   input.wavelength_indices = { 1.307, 1.317 };
   reason.clear();

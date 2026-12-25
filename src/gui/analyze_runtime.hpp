@@ -23,6 +23,7 @@ struct InspectorDisplay {
   bool tir_markers = false, optical_bounds = false, corridor_walls = false;
   std::array<bool, 2> grazing{};  // entry, exit
   bool ShowGrazing() const { return grazing[0] || grazing[1]; }
+  bool lamp_outline = true;                   // means something only in a scene with a lamp
   int active_event = -1, hovered_event = -1;  // Transient indices in the selected curve's spectral snapshot.
   int pinned_step = -1, preview_step = -1;    // Literal interface indices; not cached with query results.
   unsigned factors = 31;
@@ -46,6 +47,7 @@ struct InspectorRaster {
 };
 struct InspectorSnapshot {
   std::shared_ptr<const presenter::GrazingOverlay> grazing;
+  std::shared_ptr<const presenter::LampOverlay> lamp;
   std::map<int, presenter::CurveDetails> profiles;
   presenter::PointPayload point;
   std::shared_ptr<const presenter::CollapsedSection> collapsed;
@@ -101,6 +103,7 @@ struct InspectorEdit {
     kTirMarkers,
     kCorridorWalls,
     kGrazing,
+    kLampOutline,
     kActiveEvent,
     kHoveredEvent,
     kPinStep,
@@ -160,6 +163,7 @@ class AnalyzeRuntime {
     kTrace,
     kBoundaries,
     kGrazing,
+    kLampOutline,
     kSelection,
     kFiber,
     kDensityProfile,
@@ -179,11 +183,14 @@ class AnalyzeRuntime {
     InspectorProfile profile;
     std::string status;
   };
-  bool BandSumEnabled() const { return band_sum_enabled_ || (inspector_sky_requested_ && display_.sky_map); }
+  // Brightness is summed over crystals in parallel light, which a lamp does not give.
+  bool BandSumEnabled() const {
+    return !input_.lamp && (band_sum_enabled_ || (inspector_sky_requested_ && display_.sky_map));
+  }
   bool SpectralEnabled() const { return display_.rgb_transmission || display_.tir_markers; }
   bool IndependentWork() const {
     return active_work_ == Work::kBandSum || active_work_ == Work::kTerrain || active_work_ == Work::kSphere ||
-           active_work_ == Work::kBoundaries || active_work_ == Work::kGrazing;
+           active_work_ == Work::kBoundaries || active_work_ == Work::kGrazing || active_work_ == Work::kLampOutline;
   }
   void SaveCache();
   void ResetPointDerivedSnapshot();

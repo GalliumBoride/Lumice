@@ -31,6 +31,7 @@ struct InspectorFrame {
 };
 
 std::array<components::Command, 2> GrazingCommands(const InspectorFrame& frame, bool active);
+components::Command LampOutlineCommand(const InspectorFrame& frame, bool active);
 
 // The workspace supplies the live shared camera/texture and owns camera edits.
 using InspectorSkyDraw =

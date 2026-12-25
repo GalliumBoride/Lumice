@@ -401,6 +401,18 @@ void DrawInspectorReadouts(const InspectorFrame& frame, InspectorEdits& edits) {
           c.grid_n, c.unresolved_cells, c.degenerate_cells, c.failed_projections);
     }
   }
+  if (frame.display.lamp_outline && frame.data.lamp) {
+    ImGui::TextWrapped(
+        "Lamp Outline is for a point lamp without its beam. Edges made by the crystal layer or the range are not "
+        "drawn. "
+        "Arcs, fibers and profiles are for crystals right at the eye.");
+    for (const auto& report : frame.data.lamp->reports) {
+      ImGui::TextWrapped("Member %d / %s / error %d / %d lines / %d evaluations / %d unresolved%s", report.member,
+                         presenter::BoundaryStatusName(report.info.status), report.error, report.info.line_count,
+                         report.info.evaluations, report.info.unresolved,
+                         report.info.collapsed ? " / its light keeps to curves" : "");
+    }
+  }
   ImGui::TextUnformatted("u-Sphere coverage");
   if (frame.data.sphere) {
     const auto& data = *frame.data.sphere;

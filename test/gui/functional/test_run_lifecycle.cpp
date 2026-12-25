@@ -1391,7 +1391,6 @@ void RegisterRunLifecycleTests(ImGuiTestEngine* engine) {
       ctx->Yield(2);
       IM_CHECK(gui::g_state.use_lamp);
       IM_CHECK_EQ(gui::g_state.lamp.radius, 0.15f);
-      IM_CHECK(!gui::DoAnalyze());
       const auto drag_main = [&](const char* key) {
         const std::string path = std::string("**/") + key + "/###scalar_slider";
         const auto item = ctx->ItemInfo(path.c_str());

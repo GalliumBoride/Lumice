@@ -37,6 +37,15 @@ struct FiberFocus {
 // Missing integrals rank below available ones; ties retain member/component/native order.
 FiberFocus RankFiberContributions(const PointPayload& point);
 
+// The lamp that lights the scene. Lengths share one unit; heights are measured from the eye.
+struct InspectorLamp {
+  double distance = 0;
+  double range = std::numeric_limits<double>::infinity();  // no crystals farther from the eye
+  double low = -std::numeric_limits<double>::infinity(), high = std::numeric_limits<double>::infinity();
+  friend bool operator==(const InspectorLamp& a, const InspectorLamp& b) {
+    return a.distance == b.distance && a.range == b.range && a.low == b.low && a.high == b.high;
+  }
+};
 struct InspectorInput {
   LUMICE_AnalyzeCrystal shape{};
   LUMICE_AnalyzeAxisLaw law{};
@@ -45,6 +54,9 @@ struct InspectorInput {
   std::vector<int> faces;
   double refractive_index = 1.31;
   std::array<double, 3> sun{};
+  // With a lamp, `sun` is its direction from the eye, and whatever is computed for the sun holds for
+  // crystals right at the eye.
+  std::optional<InspectorLamp> lamp;
   // Explicit n values, in caller order. All enter Profile; first/last are the
   // red/blue pair for the local chromatic corrector. Empty means main optics only.
   std::vector<double> wavelength_indices;
@@ -68,6 +80,26 @@ struct GrazingOverlay {
 };
 GrazingOverlay QueryInspectorGrazing(const InspectorInput& input, const LUMICE_AnalyzeManifold& manifold,
                                      const CurveSet& curves, QueryTicket* ticket = nullptr);
+
+// Where the light of the path ends in the sky, for the crystals the scene has: lines are cut where
+// they leave its layer or range. The edges such a cut makes itself are not among them.
+struct LampLine {
+  int kind, member, step, face;
+  std::vector<std::array<double, 3>> sky;
+  std::vector<double> distance;  // eye to crystal, in the unit of InspectorLamp
+};
+struct LampReport {
+  int member = 0;
+  LUMICE_ErrorCode error = LUMICE_OK;
+  LUMICE_AnalyzeLampOutline info{};
+};
+struct LampOverlay {
+  std::vector<LampLine> lines;
+  std::vector<LampReport> reports;
+  bool incomplete = false;
+};
+LampOverlay QueryInspectorLamp(const InspectorInput& input, const LUMICE_AnalyzeManifold& manifold,
+                               const CurveSet& curves, QueryTicket* ticket = nullptr);
 
 struct ChromaticData {
   int internal_index = -1;  // -1 position; >=1 internal TIR onset, never merged

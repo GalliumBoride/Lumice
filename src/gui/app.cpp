@@ -48,8 +48,6 @@
 namespace lumice::gui {
 
 void RenderAppFrame(GLFWwindow* window, float window_width, float window_height, bool submit_log_panel) {
-  if (g_state.use_lamp)
-    g_state.workspace.mode = GuiState::WorkspaceMode::kRender;
   const auto escape = components::ReadFrameEscape();
   components::SetFrameEscapeLayer(
       RouteEscape(escape.pressed, escape.text_claim, escape.modal_claim, g_state.armed_mode));
@@ -60,8 +58,7 @@ void RenderAppFrame(GLFWwindow* window, float window_width, float window_height,
   }
   RenderColorWindow(g_state, g_server);
   RenderConfigSummaryWindow(g_state);
-  if (!g_state.use_lamp)
-    RenderAnalyzeInspectorWindow(g_state);
+  RenderAnalyzeInspectorWindow(g_state);
   RenderStatusBar(window_width, window_height);
   RenderEditModals(g_state, window);
   views::RenderLampScene(g_state);
@@ -2123,7 +2120,7 @@ std::string TextureLoadNotice(const LmcTexture& texture) {
 // Only the workspace mode crosses document boundaries. Everything else in the incoming
 // state belongs to the new document or follows ResetFrontendState's per-reason cleanup.
 static void ReplaceDocumentState(GuiState state) {
-  state.workspace.mode = state.use_lamp ? GuiState::WorkspaceMode::kRender : g_state.workspace.mode;
+  state.workspace.mode = g_state.workspace.mode;
   g_state = std::move(state);
 }
 
@@ -2870,10 +2867,6 @@ void DoStop() {
 }
 
 bool DoAnalyze() {
-  if (g_state.use_lamp) {
-    g_state.analysis.message = "Analyze is unavailable for Lamp scenes. Switch to Sun to use Analyze.";
-    return false;
-  }
   const auto& parameters = g_state.analysis.list.Parameters();
   const auto blocker =
       WhyCannotRunAnalyze(g_server != nullptr, g_state.sim_state, g_state.analysis_run_in_progress,

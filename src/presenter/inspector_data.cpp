@@ -1389,6 +1389,95 @@ GrazingOverlay QueryInspectorGrazing(const InspectorInput& input, const LUMICE_A
   return overlay;
 }
 
+namespace {
+void AddStretches(const LUMICE_AnalyzeLampLine& line, int member, const InspectorLamp& lamp,
+                  std::vector<LampLine>& lines) {
+  using Place = std::array<double, 3>;
+  const auto place = [&](const LUMICE_AnalyzeLampNode& n) -> Place {
+    const double way = n.distance * lamp.distance;
+    return { way * n.sky[0], way * n.sky[1], way * n.sky[2] };
+  };
+  const auto length = [](const Place& p) { return std::hypot(p[0], p[1], p[2]); };
+  const auto lit = [&](const Place& p) { return length(p) <= lamp.range && p[2] >= lamp.low && p[2] <= lamp.high; };
+  LampLine pen{ line.kind, member, line.step, line.face, {}, {} };
+  const auto lift = [&] {
+    if (pen.sky.size() > 1) {
+      lines.push_back(pen);
+    }
+    pen.sky.clear();
+    pen.distance.clear();
+  };
+  for (int i = 0; i < line.node_count; ++i) {
+    const auto here = place(line.nodes[i]);
+    const bool stays = lit(here);
+    if (i > 0) {
+      const auto before = place(line.nodes[i - 1]);
+      if (lit(before) != stays) {
+        const auto between = [&](double t) -> Place {
+          return { before[0] + t * (here[0] - before[0]), before[1] + t * (here[1] - before[1]),
+                   before[2] + t * (here[2] - before[2]) };
+        };
+        double same = 0, other = 1;
+        for (int k = 0; k < 40; ++k) {
+          const double t = (same + other) / 2;
+          (lit(between(t)) == stays ? other : same) = t;
+        }
+        const auto edge = between(other);
+        const double way = length(edge);
+        if (way > 0) {
+          pen.sky.push_back({ edge[0] / way, edge[1] / way, edge[2] / way });
+          pen.distance.push_back(way);
+        }
+      }
+    }
+    if (stays) {
+      pen.sky.push_back(Point(line.nodes[i].sky));
+      pen.distance.push_back(length(here));
+    } else {
+      lift();
+    }
+  }
+  lift();
+}
+}  // namespace
+
+LampOverlay QueryInspectorLamp(const InspectorInput& input, const LUMICE_AnalyzeManifold& manifold,
+                               const CurveSet& curves, QueryTicket* ticket) {
+  LampOverlay overlay;
+  if (!input.lamp) {
+    return overlay;
+  }
+  for (int m = 0; m < static_cast<int>(curves.members.size()); ++m) {
+    const auto& member = curves.members[m];
+    if (member.fiber_info || member.faces.size() < 2) {
+      continue;
+    }
+    auto& report = overlay.reports.emplace_back();
+    report.member = m;
+    report.info.status = LUMICE_ANALYZE_BOUNDARY_INVALID;
+    Path path;
+    report.error = MakePath(input, member.faces, input.refractive_index, path);
+    LUMICE_AnalyzeResult* raw = nullptr;
+    if (report.error == LUMICE_OK) {
+      report.error = LUMICE_AnalyzeTraceLampOutlineControlled(path.get(), input.sun.data(), &manifold, nullptr,
+                                                              ticket ? ticket->Control() : nullptr, &raw);
+    }
+    const auto source = TakeResult(raw);
+    if (report.error == LUMICE_OK) {
+      report.error = LUMICE_AnalyzeGetLampOutline(source.get(), &report.info);
+    }
+    for (int i = 0; report.error == LUMICE_OK && i < report.info.line_count; ++i) {
+      LUMICE_AnalyzeLampLine line{};
+      report.error = LUMICE_AnalyzeGetLampLine(source.get(), i, &line);
+      if (report.error == LUMICE_OK) {
+        AddStretches(line, m, *input.lamp, overlay.lines);
+      }
+    }
+    overlay.incomplete |= report.error != LUMICE_OK || report.info.status != LUMICE_ANALYZE_BOUNDARY_SAMPLED;
+  }
+  return overlay;
+}
+
 void QueryInspectorBoundaries(const InspectorInput& input, const LUMICE_AnalyzeManifold& manifold, CurveSet& curves,
                               QueryTicket* ticket) {
   curves.boundaries_attempted = true;

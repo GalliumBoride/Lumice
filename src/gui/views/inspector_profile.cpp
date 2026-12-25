@@ -345,12 +345,14 @@ void DrawInspectorProfile(const InspectorFrame& frame, comp::PressCapture& press
       frame.display.corridor_walls, "Dotted geometry only; no picks, list entries or profiles." },
     grazing[0],
     grazing[1],
+    LampOutlineCommand(frame, true),
   };
   if (const auto choice =
           comp::DrawOverlayMenu("profile_overlays", { overlays, std::size(overlays) }, "Overlays###profile_overlays")) {
     auto edit = ModeEdit(*choice == 0 ? InspectorEdit::Kind::kTirMarkers :
                          *choice == 1 ? InspectorEdit::Kind::kLayer :
                          *choice == 2 ? InspectorEdit::Kind::kCorridorWalls :
+                         *choice == 5 ? InspectorEdit::Kind::kLampOutline :
                                         InspectorEdit::Kind::kGrazing,
                          *choice >= 3 ? *choice - 3 : static_cast<int>(presenter::CurveLayer::kTir));
     edit.enabled = !overlays[*choice].selected;

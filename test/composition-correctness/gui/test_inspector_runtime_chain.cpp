@@ -46,6 +46,102 @@ TEST(InspectorRuntimeChain, GrazingQueriesAreLazyCachedAndDoNotMoveTheCursor) {
   EXPECT_FALSE(runtime.Snapshot().grazing);
 }
 
+TEST(InspectorRuntimeChain, LampOutlineIsCutToTheSceneAndLeavesTheCursor) {
+  auto input = fixture::InspectorPrism();
+  input.law.roll = { 1, 0, 360 };
+  input.ensemble.roll = { 1, 0, 360 };
+  gui::AnalyzeRuntime runtime;
+  runtime.SetInspectorOpen(false);
+  runtime.Open(input);
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  EXPECT_FALSE(runtime.Snapshot().lamp) << "the sun has no outline of this kind";
+
+  input.lamp = vm::InspectorLamp{ 20 };
+  runtime.Open(input);
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  const auto everywhere = runtime.Snapshot().lamp;
+  ASSERT_TRUE(everywhere);
+  EXPECT_FALSE(everywhere->incomplete);
+  EXPECT_FALSE(everywhere->lines.empty());
+  ASSERT_TRUE(runtime.Model().Selection().arc);
+  const auto cursor = *runtime.Model().Selection().arc;
+  runtime.SetBandSumEnabled(true);
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  EXPECT_FALSE(runtime.Snapshot().raster.requested) << "brightness is a sum over parallel light";
+  auto toggle = fixture::InspectorCommand(Kind::kLampOutline);
+  runtime.Apply(toggle);
+  toggle.enabled = true;
+  runtime.Apply(toggle);
+  EXPECT_FALSE(runtime.Busy());
+  EXPECT_EQ(runtime.Snapshot().lamp, everywhere);
+  ASSERT_TRUE(runtime.Model().Selection().arc);
+  EXPECT_EQ(runtime.Model().Selection().arc->curve, cursor.curve);
+  EXPECT_EQ(runtime.Model().Selection().arc->node, cursor.node);
+
+  // Lines run up to the limits of the scene and stop there.
+  struct Reach {
+    double farthest = 0, lowest = 0, highest = 0;
+  };
+  const auto reach = [&](vm::InspectorLamp lamp) {
+    Reach out;
+    input.lamp = lamp;
+    runtime.Open(input);
+    EXPECT_TRUE(fixture::DrainInspector(runtime));
+    const auto overlay = runtime.Snapshot().lamp;
+    EXPECT_TRUE(overlay && !overlay->lines.empty());
+    if (overlay) {
+      for (const auto& line : overlay->lines) {
+        EXPECT_GE(line.sky.size(), 2u);
+        EXPECT_EQ(line.sky.size(), line.distance.size());
+        for (size_t i = 0; i < line.sky.size(); ++i) {
+          out.farthest = std::max(out.farthest, line.distance[i]);
+          out.lowest = std::min(out.lowest, line.distance[i] * line.sky[i][2]);
+          out.highest = std::max(out.highest, line.distance[i] * line.sky[i][2]);
+        }
+      }
+    }
+    return out;
+  };
+  EXPECT_NEAR(reach({ 20, 3 }).farthest, 3, 1e-6);
+  const auto layer = reach({ 20, 10, -1, .2 });
+  EXPECT_NEAR(layer.lowest, -1, 1e-6);
+  EXPECT_NEAR(layer.highest, .2, 1e-6);
+}
+
+// Close to the eye a lamp is a sun, so lines of the outline start on the arc of the same path. A
+// plate's 3-5 lies on one side of the lamp only and tells left from right.
+TEST(InspectorRuntimeChain, LampOutlineStartsOnTheArcOfCrystalsAtTheEye) {
+  auto input = fixture::InspectorPrism();
+  input.law.latitude = { 0, 90, 0 };
+  input.law.roll = { 1, 0, 360 };
+  input.ensemble.zenith = { 0, 0, 0 };
+  input.ensemble.roll = { 1, 0, 360 };
+  input.lamp = vm::InspectorLamp{ 20 };
+  gui::AnalyzeRuntime runtime;
+  runtime.SetInspectorOpen(false);
+  runtime.Open(input);
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  ASSERT_TRUE(runtime.Snapshot().lamp);
+  int starts = 0;
+  for (const auto& line : runtime.Snapshot().lamp->lines) {
+    for (const size_t end : { size_t{ 0 }, line.sky.size() - 1 }) {
+      if (line.distance[end] > .01) {
+        continue;
+      }
+      ++starts;
+      double nearest = 10;
+      for (const auto& curve : runtime.Model().Curves().curves) {
+        for (const auto& node : curve.nodes) {
+          nearest = std::min(nearest, std::hypot(node.sky[0] - line.sky[end][0], node.sky[1] - line.sky[end][1],
+                                                 node.sky[2] - line.sky[end][2]));
+        }
+      }
+      EXPECT_LT(nearest, .02);
+    }
+  }
+  EXPECT_GE(starts, 3);
+}
+
 TEST(InspectorRuntimeChain, TirPiecesKeepLiteralNativeProfilesRefusalsAndDisplayOnlyWalls) {
   auto input = fixture::InspectorPrism();
   input.faces = { 3, 5, 1, 7 };

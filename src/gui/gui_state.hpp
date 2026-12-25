@@ -173,7 +173,8 @@ struct GuiState : SceneDocument, EntryEditorSession, RenderSessionPresenter {
     bool started = false;
     StableIdPool<CrystalId, CrystalConfig> frozen_crystals;
     std::map<int, int> frozen_core_to_pool;
-    float frozen_sun_altitude = 20.0f;
+    float frozen_light_altitude = 20.0f;
+    std::optional<LampConfig> frozen_lamp;
     std::array<float, 3> analyzed_cone_center{};
     std::array<char, 256> search{};
     std::optional<std::string> scroll_to;

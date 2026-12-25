@@ -151,6 +151,7 @@ struct WorkspaceCleanup {
       for (int i = 0; i < 2; ++i) {
         gui::WorkspaceInspector().Apply({ gui::InspectorEdit::Kind::kGrazing, i });
       }
+      gui::WorkspaceInspector().Apply({ gui::InspectorEdit::Kind::kLampOutline, 0, 0, true });
       // These session preferences intentionally survive scene changes.
       // Do not let one screenshot fixture determine the next test's defaults.
       gui::WorkspaceInspector().Apply({ gui::InspectorEdit::Kind::kCorridorWalls });
@@ -612,6 +613,84 @@ void RegisterAnalyzeWorkspaceV2Tests(ImGuiTestEngine* engine) {
       ToggleCanvasLayer(ctx, "tir_arcs");
       IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
       IM_CHECK(CaptureWorkspace(ctx, "grazing_column_31582_aperture.png"));
+    };
+  }
+  {
+    auto* test = IM_REGISTER_TEST(engine, "analyze_workspace_v2", "lamp_outline_of_a_column_path");
+    test->GuiFunc = DrawFixture;
+    test->TestFunc = [](ImGuiTestContext* ctx) {
+      StartWorkspace(ctx);
+      const WorkspaceCleanup cleanup{ ctx };
+      SeedMappedScene();
+      auto& state = gui::g_state;
+      auto& crystal = state.crystals[1];
+      crystal.height = 1;
+      crystal.zenith = { gui::AxisDistType::kGauss, 90, 0.1f };
+      crystal.axis_preset = gui::AxisPreset::kColumn;
+      state.use_lamp = true;
+      state.lamp.altitude = 20;
+      state.lamp.distance = 20;
+      state.lamp.range = 60;
+      state.layers = { gui::Layer{ 0, { gui::EntryCard{ 1 } } } };
+      state.analysis.list.SetReadSymmetry(0);
+      state.renderer.lens_type = gui::kLensTypeDualFisheyeEqualArea;
+      IM_CHECK(StartServer(ctx));
+      IM_CHECK(state.workspace.mode == gui::GuiState::WorkspaceMode::kAnalyze);
+      state.sim.infinite = false;
+      state.sim.ray_num_millions = 0.5f;
+      ctx->SetRef("//##TopBar");
+      ctx->ItemClick(ICON_FA_PLAY " Run");
+      state.dirty = false;  // This harness has no auto-commit tick.
+      IM_CHECK(WaitFor(ctx, [] { return gui::g_state.sim_state == gui::GuiState::SimState::kDone; }, 45));
+      state.analysis.list.SetBudget(0.5f, false);
+      ctx->SetRef(kList);
+      IM_CHECK(Enabled(ctx, kRun));
+      ctx->ItemClick(kRun);
+      IM_CHECK(WaitFor(ctx, FinishedAnalysis, 45));
+      IM_CHECK(state.analysis.list.Payload());
+      IM_CHECK(!state.analysis.list.Payload()->entries.empty());
+      // The real list ranks many paths; one known literal row stands in for it.
+      auto known = std::make_shared<pres::AnalysisListPayload>(
+          *Payload({ Entry("C0:3-5", 80) }, 0, state.analysis.list.Payload()->info.snapshot_generation));
+      known->entries_symmetry = 0;
+      IM_CHECK(InstallPayload(ctx, known));
+      ctx->Yield(3);
+      ctx->ItemClick(RowRef("C0:3-5").c_str());
+      auto& runtime = gui::WorkspaceInspector();
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      const auto outline = runtime.Snapshot().lamp;
+      IM_CHECK(outline != nullptr);
+      IM_CHECK(!outline->incomplete);
+      IM_CHECK(!outline->lines.empty());
+      double farthest = 0, lowest = 0;
+      for (const auto& line : outline->lines) {
+        for (size_t i = 0; i < line.sky.size(); ++i) {
+          farthest = std::max(farthest, line.distance[i]);
+          lowest = std::min(lowest, line.distance[i] * line.sky[i][2]);
+        }
+      }
+      IM_CHECK(farthest <= 60.001);
+      IM_CHECK(lowest >= static_cast<double>(state.lamp.z_min) - 0.001);
+      ctx->Yield(2);
+      IM_CHECK(CaptureWorkspace(ctx, "lamp_outline_column_35.png"));
+      ctx->ItemClick(kLayers);
+      ctx->SetRef("//$FOCUSED");
+      IM_CHECK((ctx->ItemInfo("**/###density").ItemFlags & ImGuiItemFlags_Disabled) != 0);
+      IM_CHECK((ctx->ItemInfo("**/###lamp_outline").ItemFlags & ImGuiItemFlags_Disabled) == 0);
+      IM_CHECK(CaptureWorkspace(ctx, "lamp_outline_layers_menu.png"));
+      ClosePopup(ctx);
+      ToggleCanvasLayer(ctx, "lamp_outline");
+      IM_CHECK(!runtime.Display().lamp_outline);
+      ToggleCanvasLayer(ctx, "lamp_outline");
+      IM_CHECK(runtime.Display().lamp_outline);
+      // The same crystals under the sun: nothing of the lamp stays behind.
+      state.use_lamp = false;
+      IM_CHECK(InstallPayload(ctx, known));
+      ctx->Yield(3);
+      ctx->ItemClick(RowRef("C0:3-5").c_str());
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      IM_CHECK(!runtime.Input().lamp);
+      IM_CHECK(runtime.Snapshot().lamp == nullptr);
     };
   }
   {

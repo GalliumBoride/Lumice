@@ -62,7 +62,7 @@ bool SameInput(const presenter::InspectorInput& a, const presenter::InspectorInp
          std::equal(std::begin(a.shape.face_distance), std::end(a.shape.face_distance), b.shape.face_distance) &&
          axis(a.law.azimuth) == axis(b.law.azimuth) && axis(a.law.latitude) == axis(b.law.latitude) &&
          axis(a.law.roll) == axis(b.law.roll) && a.faces == b.faces && a.refractive_index == b.refractive_index &&
-         a.sun == b.sun && a.wavelength_indices == b.wavelength_indices;
+         a.sun == b.sun && a.lamp == b.lamp && a.wavelength_indices == b.wavelength_indices;
 }
 bool SameSkeleton(presenter::SkeletonChoice a, presenter::SkeletonChoice b) {
   return a.family == b.family && a.roll_rad == b.roll_rad;
@@ -287,7 +287,8 @@ void AnalyzeRuntime::SetInspectorOpen(bool open) {
 bool AnalyzeRuntime::MainViewBusy() const {
   const auto relevant = [](Work work) {
     return work == Work::kTrace || work == Work::kBoundaries || work == Work::kSelection || work == Work::kFiber ||
-           work == Work::kBandSum || work == Work::kRandomRadial || work == Work::kGrazing;
+           work == Work::kBandSum || work == Work::kRandomRadial || work == Work::kGrazing ||
+           work == Work::kLampOutline;
   };
   return !cancelled_ &&
          ((pending_ && relevant(*pending_)) || (worker_.valid() && worker_epoch_ == epoch_ && relevant(active_work_)));
@@ -303,6 +304,9 @@ void AnalyzeRuntime::SetBandSumEnabled(bool enabled) {
   }
 }
 std::string AnalyzeRuntime::BandSumStatus() const {
+  if (input_.lamp) {
+    return "BandSum unavailable: Path Density is computed for the Sun only";
+  }
   const auto& raster = snapshot_->raster;
   if (!raster.requested) {
     return "BandSum not requested (Path Density off)";
@@ -422,6 +426,9 @@ void AnalyzeRuntime::Start() {
   } else if (ready_ && display_.ShowGrazing() && !snapshot_->grazing && model_.Curves().dimension == 2 &&
              input_.faces.size() >= 2) {
     work = Work::kGrazing;
+  } else if (ready_ && display_.lamp_outline && input_.lamp && !snapshot_->lamp && model_.Curves().dimension <= 2 &&
+             input_.faces.size() >= 2) {
+    work = Work::kLampOutline;
   } else if (ready_ && model_.EffectiveSkeleton().family == presenter::Skeleton::kRandom &&
              (!snapshot_->radial || (!snapshot_->radial_initialized && display_.profile != InspectorProfile::kFiber))) {
     work = Work::kRandomRadial;
@@ -496,6 +503,8 @@ void AnalyzeRuntime::Poll() {
           RestoreSelection(model_, cursor);  // Boundary arrival never chooses a piece for the user.
         } else if (result->work == Work::kGrazing) {
           snapshot_->grazing = std::move(result->snapshot->grazing);
+        } else if (result->work == Work::kLampOutline) {
+          snapshot_->lamp = std::move(result->snapshot->lamp);
         } else if (result->work == Work::kBandSum) {
           snapshot_->raster = std::move(result->snapshot->raster);
           band_complete_ = true;
@@ -555,6 +564,11 @@ void AnalyzeRuntime::Poll() {
         auto failed = std::make_shared<presenter::GrazingOverlay>();
         failed->incomplete = true;
         snapshot_->grazing = std::move(failed);
+      } else if (active_work_ == Work::kLampOutline) {
+        snapshot_ = std::make_shared<InspectorSnapshot>(*snapshot_);
+        auto failed = std::make_shared<presenter::LampOverlay>();
+        failed->incomplete = true;
+        snapshot_->lamp = std::move(failed);
       } else if (active_work_ == Work::kBandSum) {
         snapshot_ = std::make_shared<InspectorSnapshot>(*snapshot_);
         snapshot_->raster.error = LUMICE_ERR_UNKNOWN;
@@ -641,6 +655,12 @@ AnalyzeRuntime::Completion AnalyzeRuntime::Compute(presenter::InspectorInput inp
   if (work == Work::kGrazing) {
     next->grazing = std::make_shared<presenter::GrazingOverlay>(
         presenter::QueryInspectorGrazing(input, manifold, model.Curves(), ticket.get()));
+    out.snapshot = std::move(next);
+    return out;
+  }
+  if (work == Work::kLampOutline) {
+    next->lamp = std::make_shared<presenter::LampOverlay>(
+        presenter::QueryInspectorLamp(input, manifold, model.Curves(), ticket.get()));
     out.snapshot = std::move(next);
     return out;
   }
@@ -1265,6 +1285,10 @@ void AnalyzeRuntime::Apply(const InspectorEdit& edit) {
         display_.grazing[edit.index] = edit.enabled;
         Start();
       }
+      break;
+    case Kind::kLampOutline:
+      display_.lamp_outline = edit.enabled;
+      Start();
       break;
     case Kind::kTirMarkers:
       display_.tir_markers = edit.enabled;

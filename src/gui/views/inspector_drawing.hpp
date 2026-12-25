@@ -29,6 +29,20 @@ inline constexpr GrazingStyle kGrazingStyles[] = {
   { LUMICE_ANALYZE_EXIT_GRAZING, "exit_grazing", "Exit Grazing", viz::kExitGrazing,
     "The refracted ray runs parallel to the exit face. Parallel slabs share the entry limit." },
 };
+struct LampStyle {
+  int kind;
+  const char* label;
+  ImU32 ink;
+};
+// Total reflection and grazing keep the colors they have under the sun.
+inline constexpr LampStyle kLampStyles[] = {
+  { LUMICE_ANALYZE_LAMP_FOLD, "Lamp Fold", viz::kLampFold },
+  { LUMICE_ANALYZE_LAMP_CORRIDOR_WALL, "Lamp Aperture", viz::kLampWall },
+  { LUMICE_ANALYZE_LAMP_INTERNAL_TIR, "Lamp TIR", viz::kTirArc },
+  { LUMICE_ANALYZE_LAMP_ENTRY_GRAZING, "Lamp Entry Grazing", viz::kEntryGrazing },
+  { LUMICE_ANALYZE_LAMP_EXIT_GRAZING, "Lamp Exit Grazing", viz::kExitGrazing },
+  { LUMICE_ANALYZE_LAMP_CORNER, "Lamp Corner", viz::kLampCorner },
+};
 // Fixed scientific comparison colors, not success/warning states. Identity is also
 // explicit in headings, n labels and readout tables; no color-only refusal signal.
 constexpr ImU32 kComparisonBlue = IM_COL32(51, 140, 237, 255);
