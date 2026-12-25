@@ -147,6 +147,28 @@ DeviceFilterDesc BuildDeviceFilterDesc(const FilterConfig& config, const Crystal
   return desc;
 }
 
+DeviceFilterDesc BuildComplexSubDesc(const SimpleFilterParam& param, const Crystal& crystal,
+                                     const DeviceFilterDesc& parent) {
+  // Mirror ComplexSpec ctor (filter_spec.cpp): sub-spec inherits the parent
+  // Complex's symmetry / sigma_a and every symmetry-gating field.
+  DeviceFilterDesc sub{};
+  sub.symmetry = parent.symmetry;
+  sub.d_applicable = parent.d_applicable;
+  sub.sigma_a = parent.sigma_a;
+  sub.fn_period = parent.fn_period;
+  sub.p_applicable = parent.p_applicable;
+  sub.b_applicable = parent.b_applicable;
+  sub.shape_p_step = parent.shape_p_step;
+  sub.shape_d_mirror_mask = parent.shape_d_mirror_mask;
+  sub.shape_b_applicable = parent.shape_b_applicable;
+  // sub-filter predicate only; the top-level Complex `action` is XORed by
+  // DeviceFilterCheck. Mirrors host ComplexSpec::Match calling
+  // `and_f->Match` (not `Check`) per filter_spec.cpp.
+  sub.action = 0u;
+  std::visit(SimpleVisitor{ crystal, sub }, param);
+  return sub;
+}
+
 void BuildComplexSubDescs(const ComplexFilterParam& p, const Crystal& crystal, const DeviceFilterDesc& parent,
                           std::vector<DeviceFilterDesc>& out_sub_descs, std::vector<uint8_t>& out_and_term_counts) {
   assert(p.filters_.size() <= kDeviceFilterOrClauseSanityCap &&
@@ -160,26 +182,9 @@ void BuildComplexSubDescs(const ComplexFilterParam& p, const Crystal& crystal, c
     // second traversal.
     out_and_term_counts.push_back(static_cast<uint8_t>(or_clause.size()));
     for (const auto& and_entry : or_clause) {
-      // Mirror ComplexSpec ctor (filter_spec.cpp): sub-spec inherits the parent
-      // Complex's symmetry / sigma_a and every symmetry-gating field.
       // and_entry.first is the host-side filter id (unused on device —
       // sub_specs are inlined by position).
-      DeviceFilterDesc sub{};
-      sub.symmetry = parent.symmetry;
-      sub.d_applicable = parent.d_applicable;
-      sub.sigma_a = parent.sigma_a;
-      sub.fn_period = parent.fn_period;
-      sub.p_applicable = parent.p_applicable;
-      sub.b_applicable = parent.b_applicable;
-      sub.shape_p_step = parent.shape_p_step;
-      sub.shape_d_mirror_mask = parent.shape_d_mirror_mask;
-      sub.shape_b_applicable = parent.shape_b_applicable;
-      // sub-filter predicate only; the top-level Complex `action` is XORed by
-      // DeviceFilterCheck. Mirrors host ComplexSpec::Match calling
-      // `and_f->Match` (not `Check`) per filter_spec.cpp.
-      sub.action = 0u;
-      std::visit(SimpleVisitor{ crystal, sub }, and_entry.second);
-      out_sub_descs.push_back(sub);
+      out_sub_descs.push_back(BuildComplexSubDesc(and_entry.second, crystal, parent));
     }
   }
 }

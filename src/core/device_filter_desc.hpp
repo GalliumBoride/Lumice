@@ -165,6 +165,10 @@ namespace detail {
 DeviceFilterDesc BuildDeviceFilterDesc(const FilterConfig& config, const Crystal& crystal,
                                        const AxisDistribution& axis_dist);
 
+// Lower one predicate of a Complex filter, with the gating of its parent.
+DeviceFilterDesc BuildComplexSubDesc(const SimpleFilterParam& param, const Crystal& crystal,
+                                     const DeviceFilterDesc& parent);
+
 // Append the flat Simple sub-descs of a Complex filter to `out_sub_descs` in
 // OR-clause × AND-term order. The caller must record
 // `start = out_sub_descs.size()` BEFORE this call and write it into the parent

@@ -34,11 +34,11 @@
 #include "core/device_filter_desc.hpp"
 #include "core/divergent_sampler.hpp"
 #include "core/filter_spec.hpp"
-#include "core/lamp_path_plan.hpp"
+#include "core/lamp_aperture.hpp"
 #include "core/lamp_transmission.hpp"
 #include "core/math.hpp"
 #include "core/ray_allocation.hpp"
-#include "core/shared/lamp_path_shared.h"
+#include "core/shared/lamp_aperture_shared.h"
 #include "core/shared/pcg_shared.h"
 #include "core/spectral_sampling.hpp"
 #include "core/trace_ops.hpp"
@@ -60,21 +60,22 @@
 
 namespace lumice {
 
-// Keep the chosen polygon word alongside the incident direction. Both are
-// indexed by the compact root index, independent of hit-loop compaction.
+// Keep the rest of the chosen face sequence alongside the incident direction.
+// Both are indexed by the compact root index, independent of hit-loop
+// compaction.
 struct LampIncidence {
   std::vector<divergent::Vec3> directions;
-  std::vector<uint32_t> literals;
+  std::vector<uint32_t> sequences;
 };
 
 static LampIncidence InitDivergentRays(RandomNumberGenerator& rng, const WlParam& wavelength, size_t count,
                                        const Crystal& crystal, size_t crystal_id, RayBuffer buffer[2],
-                                       SegmentHistory all_data, float correction, const prism::PathSet* plan,
+                                       SegmentHistory all_data, float correction, const aperture::Plan* plan,
                                        float index, uint32_t seed, uint64_t& cursor) {
   LampIncidence incident;
   incident.directions.reserve(count);
   if (plan) {
-    incident.literals.reserve(count);
+    incident.sequences.reserve(count);
   }
   buffer[0].size_ = 0;
   for (size_t attempt = 0; attempt < count; ++attempt) {
@@ -85,14 +86,20 @@ static LampIncidence InitDivergentRays(RandomNumberGenerator& rng, const WlParam
       const uint64_t root = cursor++;
       lm_pcg::PcgStream stream{ lm_pcg::pcg_seed_with_high(seed, static_cast<uint32_t>(root >> 32)),
                                 static_cast<uint32_t>(root), 0 };
-      uint32_t literal = 0;
-      r.w_ *= divergent::SampleLampPath(*plan, index, stream, r.d_, r.p_, literal, true);
-      if (!literal) {
+      const auto start = aperture::Sample(*plan, index, stream);
+      if (!start.word) {
         continue;  // Still charged in original_ray_num and emitted_ray_equivalent.
       }
-      incident.literals.push_back(literal);
+      r.w_ *= start.factor;
+      r.d_[0] = start.direction.x;
+      r.d_[1] = start.direction.y;
+      r.d_[2] = start.direction.z;
+      r.p_[0] = start.point.x;
+      r.p_[1] = start.point.y;
+      r.p_[2] = start.point.z;
+      incident.sequences.push_back(start.word);
       r.from_face_ = kInvalidId;
-      r.to_face_ = prism::EntryPolygon(literal);
+      r.to_face_ = aperture::FirstPolygon(start.word);
     } else {
       const float z = 2 * rng.GetUniform() - 1;
       const float phi = 2 * math::kPi * rng.GetUniform();
@@ -119,20 +126,23 @@ static LampIncidence InitDivergentRays(RandomNumberGenerator& rng, const WlParam
 }
 
 // HitSurface produces reflection then transmission. Follow transmission at
-// entry and exit, reflection in between. An orbit match alone would allow
-// another member to claim the proposal's weight. Reject before recording,
+// entry and exit, reflection in between. A filter match alone would allow
+// another sequence to claim the proposal's weight. Reject before recording,
 // color tagging, allocation tallies or analysis interning.
-static void SelectLampChildren(RayBuffer& children, const std::vector<uint32_t>& literals, size_t base, size_t hit) {
+static void SelectLampChildren(RayBuffer& children, std::vector<uint32_t>& sequences, size_t base, size_t hit) {
+  for (auto& sequence : sequences) {
+    sequence = aperture::RestOfSequence(sequence);
+  }
   for (size_t j = 0; j < children.size_; ++j) {
     auto& r = children[j];
-    const uint32_t remaining = literals.at(r.root_ray_idx_ - base) >> (4 * (hit + 1));
+    const uint32_t remaining = sequences.at(r.root_ray_idx_ - base);
     // Propagate skips TIR children, leaving their destination slots stale.
     if (r.IsTir()) {
       r.to_face_ = kInvalidId;
       continue;
     }
     const bool transmit = hit == 0 || remaining == 0;
-    const bool matches = remaining ? r.to_face_ == prism::EntryPolygon(remaining) : r.to_face_ == kInvalidId;
+    const bool matches = remaining ? r.to_face_ == aperture::FirstPolygon(remaining) : r.to_face_ == kInvalidId;
     if ((j % 2 != 0) != transmit || !matches) {
       r.w_ = -1;
       r.to_face_ = kInvalidId;
@@ -574,6 +584,11 @@ void Simulator::Run() {
           prev_generation = generation;
         }
 
+        if (workspace.lamp_scene != batch.scene_) {
+          workspace.lamp_scene = batch.scene_;
+          workspace.lamp_plan.reset();
+        }
+
         // Online ray allocation (scene.ray_allocation = adaptive): ONE snapshot per
         // SimBatch, Loaded here and held for every wavelength of the batch, so the q
         // a ray is corrected by depends only on batches that finished before this one
@@ -876,7 +891,7 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
     for (size_t ci = 0; ci < ms_crystal_cnt && !stop_; ci++) {
       const auto& s = m.setting_[ci];
       std::optional<DivergentEventSampler> divergent_sampler;
-      std::optional<prism::PathSet> lamp_plan;
+      const aperture::Plan* lamp_plan = nullptr;
       uint32_t transmission_mask = 0;
       struct RootExit {
         divergent::LampExit exit{};
@@ -993,16 +1008,37 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
         }
         if (divergent_mode && cn == 0) {
           const auto* simple = std::get_if<SimpleFilterParam>(&s.filter_.param_);
-          const bool raypath = simple && std::holds_alternative<RaypathFilterParam>(*simple);
+          const auto desc = detail::BuildDeviceFilterDesc(s.filter_, curr_crystal, s.crystal_.axis_);
+          const bool split = renders.size() == 1 && !chain_ids_on && (!alloc.adaptive || !color_cfg.exclusive_) &&
+                             color_cfg.classes_.empty();
+          const auto plan_transmission = [&](const std::vector<WlEntry>& pool) {
+            return split ? PlanTransmission(config, curr_crystal, desc, pool, crystal_ray_num[ci],
+                                            std::get_if<ComplexFilterParam>(&s.filter_.param_)) :
+                           TransmissionPlan{};
+          };
+          if (!workspace.lamp_plan || workspace.lamp_plan_split != split) {
+            // One plan serves the whole spectrum and every batch of the scene.
+            workspace.lamp_plan = std::make_unique<aperture::Plan>();
+            workspace.lamp_plan_split = split;
+            const auto owned = plan_transmission({ { curr_crystal.GetRefractiveIndex(wl_param.wl_), 1, 0, 0, 0 } });
+            const char* reason = MakeLampAperture(s.crystal_.param_, curr_crystal, s.filter_, desc, ms_crystal_cnt,
+                                                  owned.mask, *workspace.lamp_plan);
+            if (reason) {
+              ILOG_VERBOSE(logger_, "CPU lamp ordinary tracing: {}", reason);
+            } else {
+              ILOG_VERBOSE(logger_, "CPU lamp paths={}", workspace.lamp_plan->count);
+            }
+          }
+          if (workspace.lamp_plan->count) {
+            lamp_plan = workspace.lamp_plan.get();
+          }
           // A lamp traces only layer zero, but even dormant layers put the
           // configured scene outside the single-population D65 optimization.
           const bool ordinary_d65 = simple && std::holds_alternative<NoneFilterParam>(*simple) &&
                                     s.filter_.action_ == FilterConfig::kFilterIn && config.ms_.size() == 1 &&
                                     ms_crystal_cnt == 1 && illuminant_unit &&
                                     std::get<IlluminantType>(config.light_source_.spectrum_) == IlluminantType::kD65;
-
-          auto candidate = wl_param;
-          if (illuminant_unit && (raypath || ordinary_d65)) {
+          if (illuminant_unit && (lamp_plan || ordinary_d65)) {
             // Only SPD and XYZ enter the proposal. Neither crystal optics nor
             // the sampled wavelength are cached across physics batches.
             const auto type = std::get<IlluminantType>(config.light_source_.spectrum_);
@@ -1014,30 +1050,14 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
               workspace.lamp_illuminant = type;
             }
             const auto sample = spectral::SampleContinuousWavelength(workspace.lamp_cdf, *illuminant_unit);
-            candidate = { sample.wavelength, GetIlluminantSpd(type, sample.wavelength) * sample.correction };
+            wl_param = { sample.wavelength, GetIlluminantSpd(type, sample.wavelength) * sample.correction };
           }
-
-          const char* reason = "requires a simple raypath";
           if (ordinary_d65) {
-            wl_param = candidate;
             // Residual selection excludes grouped output in both allocation modes;
             // independent transmission retains its existing compatibility rules below.
             single = SupportsCpuSingleExit(config, divergent_sampler->HasBeam(), divergent_sampler->Kind()) &&
                      renders.size() == 1 && !chain_ids_on && !color_cfg.exclusive_ && color_cfg.classes_.empty() &&
                      color_gate_table.entries_.empty();
-          } else if (raypath) {
-            // Validate the proposed index before adopting it. A rejected
-            // orbit keeps the original stratified wavelength and weight.
-            const auto desc = detail::BuildDeviceFilterDesc(s.filter_, curr_crystal, s.crystal_.axis_);
-            const float index = curr_crystal.GetRefractiveIndex(candidate.wl_);
-            reason = MakeLampPlan(s.crystal_.param_, curr_crystal, desc, { { index, candidate.weight_, 0, 0, 0 } },
-                                  ms_crystal_cnt, false, lamp_plan.emplace());
-            if (!reason) {
-              wl_param = candidate;
-            }
-          }
-          if (reason) {
-            lamp_plan.reset();
           }
           if (lamp_plan && !workspace.lamp_root) {
             // Draw once from the Run's worker RNG. Even workers initialized
@@ -1045,27 +1065,12 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
             const auto high = static_cast<uint32_t>(rng_.GetUniformIndex(65536));
             workspace.lamp_seed = session_seed_ ^ (high << 16) ^ static_cast<uint32_t>(rng_.GetUniformIndex(65536));
           }
-          const auto paths = lamp_plan ? lamp_plan->count : 0u;
-          if (workspace.lamp_paths != paths) {
-            workspace.lamp_paths = paths;
-            if (reason) {
-              ILOG_VERBOSE(logger_, "CPU lamp ordinary tracing: {}", reason);
-            } else {
-              ILOG_VERBOSE(logger_, "CPU lamp paths={}", paths);
-            }
-          }
-        }
-        const float refractive_index = curr_crystal.GetRefractiveIndex(wl_param.wl_);
-        if (divergent_mode && cn == 0 && renders.size() == 1 && !chain_ids_on &&
-            (!alloc.adaptive || !color_cfg.exclusive_) && color_cfg.classes_.empty()) {
-          const auto desc = detail::BuildDeviceFilterDesc(s.filter_, curr_crystal, s.crystal_.axis_);
-          const bool initial = !workspace.transmission_stream;
-          const std::vector<WlEntry> pool{ { refractive_index, wl_param.weight_, 0, 0, 0 } };
-          const auto direct = PlanTransmission(config, curr_crystal, desc, pool, crystal_ray_num[ci],
-                                               std::get_if<ComplexFilterParam>(&s.filter_.param_));
+          const std::vector<WlEntry> pool{ { curr_crystal.GetRefractiveIndex(wl_param.wl_), wl_param.weight_, 0, 0,
+                                             0 } };
+          const auto direct = plan_transmission(pool);
           transmission_mask = direct.mask;
           if (transmission_mask) {
-            if (initial) {
+            if (!workspace.transmission_stream) {
               ILOG_VERBOSE(logger_, "CPU lamp transmission mask={}", transmission_mask);
             }
             stochastic_orientation_sample_count += direct.TotalAttempts();
@@ -1075,6 +1080,7 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
                 SampleTransmission(config, direct, pool, session_seed_, workspace.transmission_stream, tally_entry);
           }
         }
+        const float refractive_index = curr_crystal.GetRefractiveIndex(wl_param.wl_);
         // The independent integral must own all straight paths before the
         // residual reservoir sees any exit. Eligibility is checked separately.
         if (cn == 0) {
@@ -1107,9 +1113,9 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
         const size_t divergent_root_base = all_data.Size();
         LampIncidence divergent_incident;
         if (divergent_mode) {
-          divergent_incident = InitDivergentRays(
-              rng_, wl_param, curr_ray_num, curr_crystal, curr_crystal_id, buffer_data, all_data, corrections[ci],
-              lamp_plan ? &*lamp_plan : nullptr, refractive_index, workspace.lamp_seed, workspace.lamp_root);
+          divergent_incident =
+              InitDivergentRays(rng_, wl_param, curr_ray_num, curr_crystal, curr_crystal_id, buffer_data, all_data,
+                                corrections[ci], lamp_plan, refractive_index, workspace.lamp_seed, workspace.lamp_root);
         } else if (first_ms) {
           InitRayFirstMs(rng_, config.light_source_.param_, wl_param, curr_ray_num,  // input
                          curr_crystal, curr_crystal_id, s.crystal_.axis_,            // input
@@ -1171,7 +1177,7 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
                             color_groups.empty() ? nullptr : &color_groups },
                           buffer_data, init_data, [&](RayBuffer& children) {
                             if (lamp_plan) {
-                              SelectLampChildren(children, divergent_incident.literals, divergent_root_base, i);
+                              SelectLampChildren(children, divergent_incident.sequences, divergent_root_base, i);
                             }
                           });
 

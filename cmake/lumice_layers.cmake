@@ -73,6 +73,7 @@ set(LUMICE_LAYER_foundation_FILES
   core/spectral_sampling.hpp
   core/shared/spectral_sampling_shared.h
   core/shared/lamp_path_shared.h
+  core/shared/lamp_aperture_shared.h
   core/shared/prism_path_shared.h
   core/shared/accum_shared.h
   core/shared/color_assignment.h
@@ -279,6 +280,8 @@ set(LUMICE_LAYER_sim_FILES
   core/backend/gpu_root_params.hpp
   core/divergent_sampler.cpp
   core/divergent_sampler.hpp
+  core/lamp_aperture.cpp
+  core/lamp_aperture.hpp
   core/lamp_path_plan.cpp
   core/lamp_path_plan.hpp
   core/prism_path_geometry.cpp

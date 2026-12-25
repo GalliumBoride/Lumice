@@ -205,7 +205,14 @@ Spectral proposal math lives in `core/spectral_sampling.hpp` (host CDF and conti
 and `core/shared/spectral_sampling_shared.h` (host/Metal/CUDA integer selection and mass correction).
 It reads spectral weights and CMFs without geometry or path plans. Execution callers retain proposal
 eligibility, pool construction, cache lifetime, RNG draws and SPD evaluation.
-Lamp dispatch and sampling live in `lamp_path_plan.*` and `shared/lamp_path_shared.h`.
+`lamp_aperture.*` and `shared/lamp_aperture_shared.h` aim filtered Lamp roots on
+the CPU and CUDA. The host lists the face sequences a filter can pass, for any
+fixed convex crystal, and tabulates their transmitted entry area over direction.
+The shared part clips the entry polygon of one direction and draws a root weighted
+by its exact area. It holds no source, medium or accumulator, and no caller may
+let a root contribute before its sequence ends. The caller names the paths owned
+by `lamp_transmission.*`, which are left out of the plan.
+Metal's Lamp dispatch and sampling live in `lamp_path_plan.*` and `shared/lamp_path_shared.h`.
 `prism_path_geometry.*` owns deterministic regular-prism recognition, its common
 optical preconditions, and literal side-entry unfolding. Both Lamp dispatch and
 parallel-face transmission use the same recognition; only corridor dispatch

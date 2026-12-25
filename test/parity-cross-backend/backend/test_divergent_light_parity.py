@@ -317,6 +317,26 @@ def test_path_filter_and_its_exclusion_share_the_sky(backend, tmp_path):
     assert abs(only + rest - whole) <= 5 * error + .005 * whole, (only, rest, whole, error)
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("path", [[3, 5], [1, 3], [13, 5]])
+def test_aimed_path_matches_ordinary_tracing(backend, path, tmp_path):
+    """An entry-exit filter of the same two faces is not aimed, so it is an independent estimate."""
+    doc = lamp_scene("column", ray_num=262147)
+    if path[0] > 8:
+        doc["crystal"][0].update(type="pyramid", shape=dict(
+            prism_h=.45, upper_h=.55, lower_h=.45, upper_wedge_angle=28, lower_wedge_angle=33,
+            face_distance=[1, 1.1, .88, 1, 1.05, .96]))
+    aimed = [dict(id=1, type="raypath", raypath=path, symmetry="")]
+    ordinary = [dict(id=1, type="entry_exit", entry=path[0], exit=path[1], min_len=2, max_len=2)]
+    *_, a = _filtered_flux(doc, tmp_path, backend, aimed)
+    *_, b = _filtered_flux(doc, tmp_path, backend, ordinary)
+    if backend != "metal":
+        assert any("lamp paths=1" in line for line in a[0].log_lines)
+    assert any("lamp ordinary tracing" in line for line in b[0].log_lines)
+    _assert_replica_parity(b, a)
+
+
 def _level_column(n):
     doc = _horizontal_plate(n)
     doc["crystal"][0]["axis"]["zenith"] = 90
@@ -327,7 +347,7 @@ def _level_column(n):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("prefix, seed, expected", [(0, 3245, .001205746), (128, 54843, .00537124)])
+@pytest.mark.parametrize("prefix, seed, expected", [(0, 8, .002888762), (128, 20, .00537065)])
 def test_segmentless_lamp_batch(tmp_path, monkeypatch, prefix, seed, expected):
     """The last aimed root has no literal trace, but owns its direct projection."""
     monkeypatch.setenv("LUMICE_DISPATCH_RAY_NUM", "128")

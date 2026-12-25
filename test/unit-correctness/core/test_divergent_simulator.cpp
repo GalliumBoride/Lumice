@@ -347,8 +347,8 @@ TEST(DivergentSimulator, OrdinaryProposalLeavesOtherScenesUniform) {
   filter.param_ = lumice::SimpleFilterParam{ lumice::RaypathFilterParam{ { 3, 5 } } };
   check_uniform(scene);
   filter.action_ = lumice::FilterConfig::kFilterIn;
-  filter.param_ = lumice::SimpleFilterParam{ lumice::RaypathFilterParam{ { 1, 3 } } };
-  check_uniform(scene);  // Rejected basal entry must discard the candidate.
+  filter.param_ = lumice::SimpleFilterParam{ lumice::RaypathFilterParam{ { 1 } } };
+  check_uniform(scene);  // A rejected raypath must discard the candidate.
   filter.param_ = lumice::SimpleFilterParam{ lumice::EntryExitFilterParam{} };
   check_uniform(scene);
 }

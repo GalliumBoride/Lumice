@@ -23,6 +23,9 @@
 #include "util/logger.hpp"
 
 namespace lumice {
+namespace aperture {
+struct Plan;
+}
 
 class FilterSpec;
 class RayAllocationOnline;
@@ -230,7 +233,12 @@ class Simulator {
     uint64_t lamp_root = 0;
     std::optional<RandomNumberGenerator> transmission_stream;
     uint32_t lamp_seed = 0;
-    uint32_t lamp_paths = kInvalidId;
+    // Entry-area plan of `lamp_scene`, null until its first batch. No sequences
+    // in it means ordinary tracing. It depends on whether straight light is
+    // integrated apart from the roots.
+    std::shared_ptr<const SceneConfig> lamp_scene;
+    std::unique_ptr<aperture::Plan> lamp_plan;
+    bool lamp_plan_split = false;
     std::optional<IlluminantType> lamp_illuminant;
     std::vector<uint32_t> lamp_cdf;
   };

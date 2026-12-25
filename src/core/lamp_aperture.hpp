@@ -1,0 +1,39 @@
+#ifndef LUMICE_LAMP_APERTURE_HPP_
+#define LUMICE_LAMP_APERTURE_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "core/def.hpp"
+#include "core/scene_values.hpp"
+#include "core/shared/lamp_aperture_shared.h"
+
+namespace lumice {
+class Crystal;
+struct DeviceFilterDesc;
+struct FilterConfig;
+
+// Every face sequence the filter can pass, sorted and without duplicates.
+// `filter` is the descriptor built from `config`. Each OR clause of a compound
+// filter needs a complete raypath, which bounds what the clause can match. The
+// final gate still evaluates the whole filter, so further AND terms only cost
+// misses. Empty when some clause is not bounded this way, or the set is too
+// large.
+std::vector<std::vector<IdType>> LampFaceSequences(const Crystal& crystal, const FilterConfig& config,
+                                                   const DeviceFilterDesc& filter);
+
+// First-layer lamp dispatch only: build the entry-area plan of the one crystal
+// population in the scene. `integrated` has the LampExitBit of every path that
+// another estimator owns; those sequences are left out unless nothing else
+// remains. Success returns nullptr; otherwise returns a static diagnostic and
+// sets the count to zero (ordinary tracing).
+const char* MakeLampAperture(const CrystalParam& param, const Crystal& crystal, const FilterConfig& config,
+                             const DeviceFilterDesc& filter, size_t populations, uint32_t integrated,
+                             aperture::Plan& plan);
+
+// Bytes of `plan` that hold its `count` sequences.
+size_t LampApertureBytes(const aperture::Plan& plan);
+
+}  // namespace lumice
+#endif  // LUMICE_LAMP_APERTURE_HPP_

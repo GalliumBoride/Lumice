@@ -50,9 +50,9 @@
 #include "core/crystal.hpp"
 #include "core/device_filter_desc.hpp"
 #include "core/exit_seam.hpp"
-#include "core/lamp_path_plan.hpp"
+#include "core/lamp_aperture.hpp"
 #include "core/raypath.hpp"
-#include "core/shared/lamp_path_shared.h"
+#include "core/shared/lamp_aperture_shared.h"
 #include "cuda_test_helpers.hpp"  // scrum-328.2 Step 5: shared scene / render fixtures
 #include "support/env_var.hpp"
 #include "support/incidence_sampling_oracle.hpp"
@@ -453,7 +453,7 @@ TEST(CudaRichExit, OrdinaryLampWavelengthMassAndRootWeight) {
 }
 
 // The decoded entry is observable independently of the final gate. A
-// conventional isotropic launch would also include both basal faces.
+// conventional isotropic launch would enter through all eight faces.
 TEST(CudaRichExit, DirectedLampEntryAndFlux) {
   if (!CudaDeviceAvailable()) {
     GTEST_SKIP() << "No CUDA device";
@@ -484,7 +484,8 @@ TEST(CudaRichExit, DirectedLampEntryAndFlux) {
   CudaTraceBackend backend;
   CudaTraceBackendTestHooks hooks(backend);
   const auto crystal = Crystal::CreatePrism(1);
-  auto run = [&](const SceneConfig& config, bool directed) {
+  const std::set<IdType> sides{ 3, 4, 5, 6, 7, 8 }, bases{ 1, 2 }, all{ 1, 2, 3, 4, 5, 6, 7, 8 };
+  auto run = [&](const SceneConfig& config, const std::set<IdType>& expected, bool oracle) {
     spec.scene = &config;
     backend.BeginSession(spec);
     backend.TraceLayer(RootRaySource::FromHost(host));
@@ -501,9 +502,7 @@ TEST(CudaRichExit, DirectedLampEntryAndFlux) {
         entries.insert(crystal.GetFn(static_cast<IdType>(face)));
       }
     }
-    EXPECT_EQ(entries.size(), directed ? 6u : 8u);
-    EXPECT_EQ(entries.count(1), directed ? 0u : 1u);
-    EXPECT_EQ(entries.count(2), directed ? 0u : 1u);
+    EXPECT_EQ(entries, expected);
     std::vector<float> xyz(render.resolution_[0] * render.resolution_[1] * 3);
     std::vector<XyzImageData> images{ { xyz.data(), render.resolution_[0], render.resolution_[1] } };
     std::vector<float> landed;
@@ -513,7 +512,7 @@ TEST(CudaRichExit, DirectedLampEntryAndFlux) {
     for (size_t i = 1; i < xyz.size(); i += 3) {
       y += xyz[i];
     }
-    if (directed) {
+    if (oracle) {
       // Independent 555 nm volume integral in test/support/lamp_31582_oracle.py.
       constexpr double kY = 3.2563e-10;
       EXPECT_NEAR(y / host.count, kY, .15 * kY);
@@ -525,7 +524,11 @@ TEST(CudaRichExit, DirectedLampEntryAndFlux) {
   basal.light_source_.lamp_ = lamp;
   basal.ms_[0].setting_[0] = setting;
   basal.ms_[0].setting_[0].filter_.param_ = SimpleFilterParam{ RaypathFilterParam{ { 1, 3 } } };
-  run(scene, true);
+  auto ordinary = MakePrismScene(8);
+  ordinary.light_source_.lamp_ = lamp;
+  ordinary.ms_[0].setting_[0] = setting;
+  ordinary.ms_[0].setting_[0].filter_.param_ = SimpleFilterParam{ EntryExitFilterParam{ 3, 5, 2, 8 } };
+  run(scene, sides, true);
 
   // Replay the next dispatch before tracing can hide an incorrect proposal.
   // Switching pools also checks that the plan does not retain the mono CDF.
@@ -546,8 +549,8 @@ TEST(CudaRichExit, DirectedLampEntryAndFlux) {
   ComputeWlPool(crystal, true, IlluminantType::kA, 0, 0, size, pool);
   const auto cdf = spectral::WavelengthCdf(pool, lm_pcg::kUniformCount);
   const auto desc = detail::BuildDeviceFilterDesc(setting.filter_, crystal, setting.crystal_.axis_);
-  prism::PathSet plan{};
-  ASSERT_EQ(MakeLampPlan(setting.crystal_.param_, crystal, desc, pool, 1, false, plan), nullptr);
+  const auto plan = std::make_unique<aperture::Plan>();
+  ASSERT_EQ(MakeLampAperture(setting.crystal_.param_, crystal, setting.filter_, desc, 1, 0, *plan), nullptr);
   double error = 0, mass = 0;
   for (uint32_t i = 0; i < kCheck; ++i) {
     const auto index = static_cast<uint32_t>(host.count) + i;
@@ -557,18 +560,17 @@ TEST(CudaRichExit, DirectedLampEntryAndFlux) {
     const auto ticket = static_cast<uint32_t>(lm_pcg::pcg_uniform(wl_stream) * lm_pcg::kUniformCount);
     const auto draw = spectral::SelectWavelength(cdf.data(), size, ticket);
     const auto& wl = pool[draw.index];
-    float d[3]{}, p[3]{};
-    uint32_t literal = 0;
-    const float factor = divergent::SampleLampPath(plan, wl.n_idx, stream, d, p, literal, true);
-    const float expected = wl.spd_weight * factor * draw.correction;
+    const auto root = aperture::Sample(*plan, wl.n_idx, stream);
+    const float expected = wl.spd_weight * root.factor * draw.correction;
     error += std::abs(weights[i] - expected);
     mass += expected;
   }
   EXPECT_GT(mass, 0);
-  EXPECT_LT(error, .005 * mass);  // Allow GPU float contraction near band boundaries.
+  EXPECT_LT(error, .005 * mass);  // Allow GPU float contraction near polygon edges.
 
-  run(basal, false);
-  run(scene, true);
+  run(basal, bases, false);
+  run(ordinary, all, false);
+  run(scene, sides, true);
 }
 
 // Drive CUDA backend on the prism config and return the drained exit records.

@@ -716,7 +716,7 @@ parallel transmission or produce large weights.
 
 **Level point lamps and horizontal columns.** These reflections apply at
 any finite, nonzero height that yields a regular prism with eight faces.
-Only direct path sampling below requires an absolute height of 0.05–5.
+Only direct path sampling on Metal requires an absolute height of 0.05–5.
 Keep the other prism, layer, allocation and view restrictions above.
 Set the omnidirectional lamp altitude
 and radius to zero, zenith to exactly 90° with no spread, and both azimuth
@@ -758,13 +758,32 @@ resample a rare positive raypath such as PBD 3–1–5–8–2. Opening a saved
 preview alone does not recompute it. The gain is more qualifying rays per
 second. A fixed ray budget can take longer and the noise pattern changes.
 
-The first layer must have one population, a deterministic regular hexagonal
-prism (six unit face distances, no synchronized scalars, absolute height
-0.05–5 in units of circumdiameter), and one inclusive 2–7 hit raypath
-starting on a side face. All sampled indices of refraction must lie strictly
-between 1.2 and 1.4. Other cases keep ordinary incidence sampling, including
-basal entry, exclusions, compound filters and orbits that cannot be unfolded in
-full. Verbose logs report the reason or the number of directed literals.
+On the CPU and CUDA, all rays with one incident direction and one face
+sequence leave in one direction with one Fresnel product, and their entry
+points fill a convex polygon on the entry face. Each root draws a sequence
+and a direction, then enters at one point that stands for the whole polygon.
+It is weighted by the exact polygon area, so entry points add no noise.
+Directions follow a table of the transmitted entry area, built once per
+scene for the red, middle and blue ends of the spectrum. Every direction
+keeps a nonzero probability, and the weight divides by the one actually used.
+
+This applies when the first layer has one population with a fixed crystal
+shape, prism or pyramid, and the filter includes a complete raypath of 2–7
+hits. The path may start on any face. In a compound filter every
+alternative needs such a raypath, and further conditions joined to it are
+allowed. Together the alternatives may list at most 96 distinct sequences
+after symmetry. Paths that belong to the separate two-face or equal-height
+integrals are left to them. Exclusions, `entry_exit` alone and the other
+cases keep ordinary incidence sampling. Verbose logs report the reason or
+the number of sequences.
+
+Metal narrows the incident direction and the entry point using the unfolded
+side faces instead. It requires a regular hexagonal prism (six unit face
+distances, no synchronized scalars, absolute height 0.05–5 in units of
+circumdiameter), one inclusive raypath starting on a side face, and
+refractive indices strictly between 1.2 and 1.4. It uses the number of basal
+reflections before each side crossing to predict a height interval, and
+retains a 1/32 chance of drawing from the full height.
 
 The CPU uses the actual wavelength of each physics batch. For a standard
 illuminant, wavelengths are stratified across batches. Metal and CUDA draw
@@ -773,19 +792,13 @@ especially with few CPU batches. Raypath analysis still runs on the CPU
 and records the actual paths admitted by the scene filters before any
 display grouping. An unfiltered search still samples ordinary incidence.
 
-Each root chooses one distinct member of the filter's symmetry orbit. The
-sampler restricts the incident direction and entry point using the unfolded
-side faces. All three backends
-use the number of basal reflections before each side crossing to predict
-a height interval. They retain a 1/32 chance of drawing from the full height
-and use the full height alone for empty or very narrow intervals. For standard
-illuminants they favor wavelengths with larger spectral power times the length of the XYZ
-color matching vector, retaining a 1/16 uniform component. Weights account
-for the combined height density and the actual rounded wavelength probabilities.
+For standard illuminants the three backends favor wavelengths with larger
+spectral power times the length of the XYZ color matching vector, retaining a
+1/16 uniform component. Weights use the actual rounded probabilities.
 The CPU uses pool midpoints to assign probability to equal wavelength intervals,
 then samples continuously within the chosen interval. Explicit wavelength lists
 still trace every entry at its configured weight.
-The physical trace must follow that exact member and pass the original filter.
+The physical trace must follow the chosen sequence and pass the original filter.
 Misses still consume a root. Multiple spatial placements reuse one exit and
 do not represent additional independent crystal paths. No brightness or
 local noise improvement is guaranteed for every path.
