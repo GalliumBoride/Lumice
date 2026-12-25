@@ -849,6 +849,44 @@ void RegisterRunLifecycleTests(ImGuiTestEngine* engine) {
     };
   }
   {
+    auto* t = IM_REGISTER_TEST(engine, "lamp_scene", "typing_a_position_keeps_every_digit");
+    // Ground coordinates are stored as distance and altitude, so each keystroke reads back rounded.
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+      ResetTestState();
+      ctx->Yield(2);
+      ctx->ItemClick("**/light_source/lamp/###command");
+      ctx->Yield(2);
+      const auto* main = ctx->ItemInfo("**/lamp.radius/###scalar_input").Window;
+      IM_CHECK(main);
+      const auto type = [&](const char* field, const char* text) {
+        const auto input = ImHashStr("###scalar_input", 0, ImHashStr(field, 0, main->ID));
+        ctx->ItemClick(input);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        // One digit per frame, as a person types: every one is applied before the next arrives.
+        for (const char* c = text; *c; ++c) {
+          const char one[] = { *c, 0 };
+          ctx->KeyChars(one);
+          ctx->Yield(3);
+        }
+        const auto* editing = ImGui::GetInputTextState(input);
+        const std::string shown = editing ? editing->TextA.Data : "<inactive>";
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        if (shown != text)
+          ctx->LogError("%s: typed '%s', the box holds '%s'", field, text, shown.c_str());
+        return shown == text;
+      };
+      int kept = 0;
+      for (const char* text : { "15", "137.5", "9.25" }) {
+        const double typed = std::strtod(text, nullptr);
+        const auto close = [&](double value) { return std::abs(value - typed) < 1e-4 * typed; };
+        kept += type("lamp.ground_distance", text) && close(gui::ReadLampGroundCoordinates(gui::g_state.lamp).distance);
+        kept += type("lamp.height", text) && close(gui::ReadLampGroundCoordinates(gui::g_state.lamp).height);
+      }
+      IM_CHECK_EQ(kept, 6);
+    };
+  }
+  {
     auto* t = IM_REGISTER_TEST(engine, "lamp_scene", "registered_forms_precision_layout_and_hover");
     t->TestFunc = [](ImGuiTestContext* ctx) {
       const auto dir = lumice::test_user_defaults::FreshOverlayDir("lamp_controls_d1");

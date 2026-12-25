@@ -323,7 +323,13 @@ std::optional<float> DrawDomainScalar(const char* id, ScalarSpec spec, float val
   auto* storage = ImGui::GetStateStorage();
   const auto value_id = ImGui::GetID("last_value");
   const auto seen_id = ImGui::GetID("seen_value");
-  if (storage->GetBool(seen_id) && storage->GetFloat(value_id) != value) {
+  const auto edited_id = ImGui::GetID("edited_value");
+  const float last = storage->GetFloat(value_id);
+  // An owner that stores the value in another form gives this control's own edit back rounded, as
+  // a lamp does with its ground distance. Reloading for that would select the digits typed so far,
+  // and the next one would replace them. Below the three digits a resting box shows, let it be.
+  const bool rounded = storage->GetBool(edited_id) && std::abs(value - last) < 1e-3f * std::max(1.0f, std::abs(last));
+  if (storage->GetBool(seen_id) && last != value && !rounded) {
     if (spec.input_only) {
       ReloadInputTextIfActive(ImGui::GetID("###scalar_input"));
     } else {
@@ -358,6 +364,7 @@ std::optional<float> DrawDomainScalar(const char* id, ScalarSpec spec, float val
                         nullptr, 0, spec.focus_input_now, spec.slider_domain, spec.compact_exact, spec.compact_format);
   }
   storage->SetBool(seen_id, true);
+  storage->SetBool(edited_id, edited);
   storage->SetFloat(value_id, edited ? shown : value);
   ImGui::EndGroup();
   ImGui::EndDisabled();
