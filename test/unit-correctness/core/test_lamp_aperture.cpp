@@ -238,6 +238,38 @@ TEST(LampAperture, SequenceWordsRoundTrip) {
   EXPECT_EQ(word, 0u);
 }
 
+// The solver places corners to about 2e-5, so an edge about that long can point
+// anywhere. It must not cut into its own face. Here one of face 15 did, and took
+// half of the face away.
+TEST(LampAperture, NoEdgeCutsItsOwnFace) {
+  constexpr float kUneven[6] = { 1.03471506f, 1.04001737f, 1.09604585f, 1.01784492f, .957518935f, .827741325f };
+  const auto crystal = Crystal::CreatePyramid(28, 28, 1, .2f, 1, kUneven);
+  ap::Face faces[ap::kMaxFaces];
+  float half_surface = 0;
+  ASSERT_TRUE(FillLampFaces(crystal, faces, half_surface));
+  double worst = 0;
+  for (uint32_t i = 0; i < crystal.PolygonFaceCount(); ++i) {
+    const auto& face = faces[i];
+    for (uint32_t k = 0; k < face.count; ++k) {
+      const auto corner = ap::AddScaled(ap::AddScaled(face.center, face.tangent, face.corners[k].x), face.up,  //
+                                        face.corners[k].y);
+      for (uint32_t e = 0; e < face.count; ++e) {
+        worst = std::max<double>(worst, dv::Dot(face.edges[e].outward, corner) - face.edges[e].offset);
+      }
+    }
+  }
+  EXPECT_LT(worst, 1e-6);
+}
+
+// The solver drops a face of some irregular pyramids and says so in the log.
+// What is left does not close, and the trace runs on through the hole.
+TEST(LampAperture, RefusesACrystalWithAHole) {
+  constexpr float kUneven[6] = { 1.34f, .61f, 1.01f, 1.21f, .89f, 1.14f };
+  ap::Face faces[ap::kMaxFaces];
+  float half_surface = 0;
+  EXPECT_FALSE(FillLampFaces(Crystal::CreatePyramid(28, 28, .51f, .08f, .92f, kUneven), faces, half_surface));
+}
+
 // One root stands for its whole entry polygon. Its weight has to give the same
 // transmitted light as uniform entry points traced one by one.
 TEST(LampAperture, DrawMatchesUniformEntryPoints) {

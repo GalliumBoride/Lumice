@@ -16,7 +16,8 @@ struct FilterConfig;
 struct TransmissionPlan;
 
 // The polygons of `crystal`, numbered as the trace numbers them, and half of
-// its surface. False for a geometry that the entry-area math cannot describe.
+// its surface. False for a geometry that the entry-area math cannot describe,
+// such as faces that do not close.
 bool FillLampFaces(const Crystal& crystal, aperture::Face (&faces)[aperture::kMaxFaces], float& half_surface);
 
 // Every face sequence the filter can pass, sorted and without duplicates.

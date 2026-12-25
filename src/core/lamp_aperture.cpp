@@ -32,7 +32,7 @@ Vec3 ReadVec(const float* p) {
 bool FillLampFaces(const Crystal& crystal, ap::Face (&faces)[ap::kMaxFaces], float& half_surface) {
   const auto& geom = crystal.CfGeom();
   uint32_t count = 0;
-  double surface = 0;
+  double surface = 0, open[3] = {};
   std::fill(std::begin(faces), std::end(faces), ap::Face{});
   for (int slot = 0; slot < geom.face_cnt; ++slot) {
     if (!geom.face_present[slot]) {
@@ -63,16 +63,30 @@ bool FillLampFaces(const Crystal& crystal, ap::Face (&faces)[ap::kMaxFaces], flo
       if (divergent::Dot(outward, from_center) < 0) {
         outward = { -outward.x, -outward.y, -outward.z };
       }
-      face.edges[i] = { outward, divergent::Dot(outward, a) };
+      // The corners are good to about 2e-5, so an edge that short may point
+      // anywhere. Resting on the whole face, it cannot cut into it.
+      float offset = divergent::Dot(outward, a);
+      for (int k = 0; k < corners; ++k) {
+        offset = std::max(offset, divergent::Dot(outward, ReadVec(first + 3 * k)));
+      }
+      face.edges[i] = { outward, offset };
       if (i > 0) {
         const auto &p = face.corners[i - 1], &q = face.corners[i], &o = face.corners[0];
         twice += double(p.x - o.x) * (q.y - o.y) - double(p.y - o.y) * (q.x - o.x);
       }
     }
-    surface += 0.5 * std::abs(twice);
+    const double area = 0.5 * std::abs(twice);
+    surface += area;
+    open[0] += area * n.x;
+    open[1] += area * n.y;
+    open[2] += area * n.z;
   }
   half_surface = static_cast<float>(0.5 * surface);
-  return count > 0 && count == crystal.PolygonFaceCount() && half_surface > 0;
+  // The faces of a closed solid, each times its outward normal, add up to zero.
+  // The solver can drop a face of an irregular pyramid. The trace then runs on
+  // through the hole, where these polygons would end it.
+  const double hole = std::sqrt(open[0] * open[0] + open[1] * open[1] + open[2] * open[2]);
+  return count > 0 && count == crystal.PolygonFaceCount() && half_surface > 0 && hole < 1e-3 * surface;
 }
 
 namespace {
