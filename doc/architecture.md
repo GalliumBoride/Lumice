@@ -223,6 +223,12 @@ sorted/deduplicated symmetry-orbit ownership; the Lamp shared sampler retains
 angular measure, PCG draws, proposal density and the full-support height mixture.
 The actual trace remains the acceptance authority. Sun routing is unchanged. See [backend sampling](backends/gpu-single-engine-implementation.md#81-cpu-侧为何不跟进逐光线波长as-built2026-09-25).
 
+`lamp_transmission.*` integrates the light seen straight through two parallel faces.
+A regular prism of free azimuth and roll uses the folded integrals of
+`core/prism_transmission.hpp`. Any other fixed crystal or orientation draws whole poses and
+takes the entry area of each pair of parallel faces from `shared/lamp_aperture_shared.h`.
+`divergent::OwnsExit` is the one test by which the CPU and CUDA traces leave these exits out.
+
 `core/prism_transmission.hpp` owns host double-precision Fresnel, side/basal
 and equatorial apertures and basal-cone angular support, in unit circumdiameters.
 Its helpers retain their original translation-unit-local, non-inline declarations

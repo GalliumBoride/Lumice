@@ -160,14 +160,14 @@ struct Beam {
 // A plan search passes the radius `spread` of a patch around (t, z). Every
 // constraint then gives way by about as much as it moves across the patch, so
 // area zero says that the whole patch is empty.
-LM_FN Beam Evaluate(LM_CONSTANT_REF const Plan& plan, uint32_t word, float n, float t, float z, float spread = 0) {
+LM_FN Beam Evaluate(LM_CONSTANT_REF const Face* faces, uint32_t word, float n, float t, float z, float spread = 0) {
   Beam beam{};
   const float inside = 1 - z * z - t * t;
   if (word == 0u || !(inside > 0)) {
     return beam;
   }
   const float n2 = n * n;
-  LM_CONSTANT_REF const Face& entry = plan.faces[FirstPolygon(word)];
+  LM_CONSTANT_REF const Face& entry = faces[FirstPolygon(word)];
   const float depth = LM_SQRT(n2 - 1 + inside);
   const Vec3 lateral = AddScaled(AddScaled({ 0, 0, 0 }, entry.tangent, t), entry.up, z);
   Vec3 d = AddScaled(lateral, entry.normal, -depth);  // Length n.
@@ -181,7 +181,7 @@ LM_FN Beam Evaluate(LM_CONSTANT_REF const Plan& plan, uint32_t word, float n, fl
   Vec3 o = entry.center, ax = entry.tangent, ay = entry.up;
   float path = 0;
   for (word = RestOfSequence(word); word != 0u; word = RestOfSequence(word)) {
-    LM_CONSTANT_REF const Face& face = plan.faces[FirstPolygon(word)];
+    LM_CONSTANT_REF const Face& face = faces[FirstPolygon(word)];
     const float turn = 2 * spread;  // Of d, whose lateral part turns by `spread`.
     const float cosine = Dot(d, face.normal);
     const float c = LM_FMAX(cosine, spread);
@@ -273,7 +273,7 @@ LM_FN Root Sample(LM_CONSTANT_REF const Plan& plan, float n, LM_THREAD lm_pcg::P
   const float u = u0 + du * divergent::OpenUniform(stream);
   const float v = v0 + dv * divergent::OpenUniform(stream);
   const Disk disk = ToDisk(u, v);
-  const Beam beam = Evaluate(plan, plan.sequences[j].word, n, disk.t, disk.z);
+  const Beam beam = Evaluate(plan.faces, plan.sequences[j].word, n, disk.t, disk.z);
   if (!(beam.area > 0)) {
     return {};
   }

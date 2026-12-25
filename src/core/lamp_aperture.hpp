@@ -13,6 +13,11 @@ namespace lumice {
 class Crystal;
 struct DeviceFilterDesc;
 struct FilterConfig;
+struct TransmissionPlan;
+
+// The polygons of `crystal`, numbered as the trace numbers them, and half of
+// its surface. False for a geometry that the entry-area math cannot describe.
+bool FillLampFaces(const Crystal& crystal, aperture::Face (&faces)[aperture::kMaxFaces], float& half_surface);
 
 // Every face sequence the filter can pass, sorted and without duplicates.
 // `filter` is the descriptor built from `config`. Each OR clause of a compound
@@ -24,12 +29,11 @@ std::vector<std::vector<IdType>> LampFaceSequences(const Crystal& crystal, const
                                                    const DeviceFilterDesc& filter);
 
 // First-layer lamp dispatch only: build the entry-area plan of one crystal
-// population. `integrated` has the LampExitBit of every path that
-// another estimator owns; those sequences are left out unless nothing else
+// population. The paths that `integrated` owns are left out unless nothing else
 // remains. Success returns nullptr; otherwise returns a static diagnostic and
 // sets the count to zero (ordinary tracing).
 const char* MakeLampAperture(const CrystalParam& param, const Crystal& crystal, const FilterConfig& config,
-                             const DeviceFilterDesc& filter, uint32_t integrated, aperture::Plan& plan);
+                             const DeviceFilterDesc& filter, const TransmissionPlan& integrated, aperture::Plan& plan);
 
 // Bytes of `plan` that hold its `count` sequences.
 size_t LampApertureBytes(const aperture::Plan& plan);

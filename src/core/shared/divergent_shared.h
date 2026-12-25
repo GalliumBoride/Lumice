@@ -852,9 +852,26 @@ LM_FN uint32_t LampExitBit(uint32_t length, uint32_t first, uint32_t second, uin
   return OwnsTransmission(255u, 2, first, third) ? 1u << (12 + 2 * (first - 3) + second - 1) : 0u;
 }
 
+// The directed pairs of parallel pyramidal faces: 13-26 .. 18-25 in bits 0..5
+// and 23-16 .. 28-15 in bits 6..11. Metal does not integrate these.
+LM_FN uint32_t PyramidExitBit(uint32_t length, uint32_t first, uint32_t second) {
+  const bool upper = first >= 13 && first <= 18, lower = first >= 23 && first <= 28;
+  if (length != 2 || !(upper || lower)) {
+    return 0u;
+  }
+  const uint32_t side = first - (upper ? 13u : 23u);
+  return second == (upper ? 23u : 13u) + (side + 3u) % 6u ? 1u << (side + (upper ? 0u : 6u)) : 0u;
+}
+LM_FN bool OwnsExit(uint32_t mask, uint32_t pyramid_mask, uint32_t length, uint32_t first, uint32_t second,
+                    uint32_t third) {
+  return (mask & LampExitBit(length, first, second, third)) != 0u ||
+         (pyramid_mask & PyramidExitBit(length, first, second)) != 0u;
+}
+
 struct DeviceParams {
   uint32_t transmission_mask;
-  uint32_t guide_roll;  // Nonzero only for a roll uniform over a full turn. Unused on Metal.
+  uint32_t pyramid_mask;  // Zero on Metal.
+  uint32_t guide_roll;    // Nonzero only for a roll uniform over a full turn. Unused on Metal.
   Lamp lamp;
   Beam beam;
   Medium medium;

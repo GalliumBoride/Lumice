@@ -7,14 +7,18 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "config/filter_config.hpp"
+#include "config/proj_config.hpp"
+#include "core/backend/wl_pool.hpp"
 #include "core/crystal.hpp"
 #include "core/device_filter_desc.hpp"
 #include "core/lamp_aperture.hpp"
+#include "core/lamp_transmission.hpp"
 #include "core/math.hpp"
 #include "core/shared/divergent_shared.h"
 #include "core/shared/lamp_aperture_shared.h"
@@ -77,7 +81,9 @@ struct Scene {
     return Crystal::CreatePyramid(28, 33, .55f, .45f, .45f, kDistances);
   }
 
-  const char* Build(uint32_t integrated = 0) {
+  const char* Build(uint32_t straight = 0) {
+    TransmissionPlan integrated;
+    integrated.mask = straight;
     return MakeLampAperture(param, crystal, filter, detail::BuildDeviceFilterDesc(filter, crystal, axis), integrated,
                             *plan);
   }
@@ -379,6 +385,58 @@ TEST(LampAperture, LeavesOutTheSequencesIntegratedElsewhere) {
   s.filter.param_ = SimpleFilterParam{ RaypathFilterParam{ { 3, 6 } } };
   ASSERT_EQ(s.Build(straight), nullptr);
   EXPECT_EQ(s.plan->count, 1u);
+}
+
+// Averaged over all orientations, the light straight through a crystal is what
+// uniform incident rays carry along the sequences of two parallel faces.
+TEST(LampAperture, ParallelFacesOfAPyramidMatchAnIndependentTrace) {
+  constexpr float kDistances[6] = { 1, 1.1f, .88f, 1, 1.05f, .96f };
+  Scene s({ 3, 6 }, kPbd);
+  PyramidCrystalParam pyramid{};
+  s.param = pyramid;
+  s.crystal = Crystal::CreatePyramid(28, 28, .5f, .7f, .4f, kDistances);
+  s.filter.param_ =
+      ComplexFilterParam{ { { Raypath(1, { 3, 6 }) }, { Raypath(2, { 1, 2 }) }, { Raypath(3, { 13, 26 }) } } };
+  ASSERT_EQ(s.Build(), nullptr);
+  ASSERT_EQ(s.plan->count, 20u);
+  constexpr double kIndex = 1.31;
+  const auto traced = PlainEstimate(s, kIndex, 400000);
+
+  SceneConfig scene{};
+  scene.max_hits_ = 8;
+  auto& lamp = scene.light_source_.lamp_.emplace();
+  lamp.distance_ = 20;
+  lamp.altitude_ = 12;
+  auto& setting = scene.ms_.emplace_back().setting_.emplace_back();
+  setting.crystal_proportion_ = 1;
+  setting.crystal_.param_ = s.param;
+  setting.crystal_.axis_.azimuth_dist = setting.crystal_.axis_.roll_dist = { DistributionType::kUniform, 0, 360 };
+  setting.crystal_.axis_.latitude_dist = { DistributionType::kUniform, 90, 360 };
+  const auto filter = detail::BuildDeviceFilterDesc(FilterConfig{}, s.crystal, setting.crystal_.axis_);
+  const std::vector<WlEntry> pool{ { static_cast<float>(kIndex), 1, 0, 0, 0 } };
+  constexpr size_t kRoots = size_t{ 1 } << 26;
+  const auto plan = PlanTransmission(scene, s.crystal, filter, pool, kRoots, LampEntry{});
+  EXPECT_EQ(plan.mask, 255u);
+  EXPECT_EQ(plan.pyramid_mask, 0xfffu);
+  std::optional<RandomNumberGenerator> stream;
+  Mean mean;
+  const auto samples = SampleTransmission(scene, plan, pool, 42, stream);
+  for (size_t i = 0; i < plan.TotalAttempts(); ++i) {
+    // Every point of the segment sees the same crystals: one over its length.
+    mean.Add(i < samples.size() ? samples[i].weight * plan.TotalAttempts() / kRoots * lamp.distance_ : 0);
+  }
+  EXPECT_NEAR(mean.Value(), traced.Value(), 4 * std::hypot(mean.Error(), traced.Error()));
+  EXPECT_LT(mean.Error() + traced.Error(), .01 * traced.Value());
+
+  const auto sole = PlanTransmission(scene, s.crystal, filter, pool, kRoots);
+  EXPECT_EQ(sole.mask, 255u);
+  EXPECT_EQ(sole.pyramid_mask, 0u);
+
+  // Two different wedge angles leave no parallel pyramidal faces.
+  const auto skew = Crystal::CreatePyramid(28, 33, .5f, .7f, .4f, kDistances);
+  const auto other = PlanTransmission(scene, skew, filter, pool, kRoots, LampEntry{});
+  EXPECT_EQ(other.mask, 255u);
+  EXPECT_EQ(other.pyramid_mask, 0u);
 }
 
 TEST(LampAperture, UnsupportedDispatchClearsThePlan) {

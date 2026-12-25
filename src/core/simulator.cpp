@@ -791,17 +791,19 @@ void Simulator::PrepareLampEntries(const SceneConfig& config, float wl, bool spl
     const Crystal crystal = MakeCrystal(unused, s.crystal_.param_);
     auto& entry = entries.emplace_back();
     entry.filter = detail::BuildDeviceFilterDesc(s.filter_, crystal, s.crystal_.axis_);
-    uint32_t mask = 0;
+    TransmissionPlan direct;
     if (split) {
       const std::vector<WlEntry> pool{ { crystal.GetRefractiveIndex(wl), 1, 0, 0, 0 } };
-      mask = PlanTransmission(config, crystal, entry.filter, pool, 1,
-                              { entries.size() - 1, 1, std::get_if<ComplexFilterParam>(&s.filter_.param_) })
-                 .mask;
+      direct = PlanTransmission(config, crystal, entry.filter, pool, 1,
+                                { entries.size() - 1, 1, std::get_if<ComplexFilterParam>(&s.filter_.param_) });
     }
     auto paths = std::make_unique<aperture::Plan>();
-    const char* reason = MakeLampAperture(s.crystal_.param_, crystal, s.filter_, entry.filter, mask, *paths);
-    if (mask) {
-      ILOG_VERBOSE(logger_, "CPU lamp transmission mask={}", mask);
+    const char* reason = MakeLampAperture(s.crystal_.param_, crystal, s.filter_, entry.filter, direct, *paths);
+    if (direct) {
+      ILOG_VERBOSE(logger_, "CPU lamp transmission mask={}", direct.mask);
+    }
+    if (direct.pyramid_mask) {
+      ILOG_VERBOSE(logger_, "CPU lamp pyramidal transmission mask={}", direct.pyramid_mask);
     }
     if (reason) {
       ILOG_VERBOSE(logger_, "CPU lamp ordinary tracing: {}", reason);
@@ -957,7 +959,7 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
       const auto& s = m.setting_[ci];
       std::optional<DivergentEventSampler> divergent_sampler;
       const aperture::Plan* lamp_plan = nullptr;
-      uint32_t transmission_mask = 0;
+      uint32_t transmission_mask = 0, pyramid_mask = 0;
       struct RootExit {
         divergent::LampExit exit{};
         lm_pcg::PcgStream stream{};
@@ -1089,7 +1091,8 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
                                        { ci, corrections[ci], std::get_if<ComplexFilterParam>(&s.filter_.param_) }) :
                       TransmissionPlan{};
           transmission_mask = direct.mask;
-          if (transmission_mask) {
+          pyramid_mask = direct.pyramid_mask;
+          if (direct) {
             stochastic_orientation_sample_count += direct.TotalAttempts();
             // Keep the integral out of the per-ray float payload. Even a
             // whole physics batch can weigh less than half a float ulp at zero.
@@ -1217,11 +1220,11 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
             const auto& r = buffer_data[1][j];
             if (r.IsOutgoing()) {
               if (divergent_sampler) {
-                if (transmission_mask && i < 3) {
+                if ((transmission_mask | pyramid_mask) != 0 && i < 3) {
                   const auto* path = buffer_data[1].RecorderDataPtr(j);
                   const auto len = buffer_data[1].RecorderAt(j).size_;
-                  if (transmission_mask &
-                      divergent::LampExitBit(len, path[0], len >= 2 ? path[1] : 0, len == 3 ? path[2] : 0)) {
+                  if (divergent::OwnsExit(transmission_mask, pyramid_mask, len, path[0], len >= 2 ? path[1] : 0,
+                                          len == 3 ? path[2] : 0)) {
                     continue;
                   }
                 }

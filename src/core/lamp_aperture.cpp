@@ -14,6 +14,7 @@
 #include "config/filter_config.hpp"
 #include "core/crystal.hpp"
 #include "core/device_filter_desc.hpp"
+#include "core/lamp_transmission.hpp"
 #include "core/trace_ops.hpp"
 
 namespace lumice {
@@ -26,11 +27,13 @@ Vec3 ReadVec(const float* p) {
   return { p[0], p[1], p[2] };
 }
 
-bool FillFaces(const Crystal& crystal, ap::Plan& plan) {
+}  // namespace
+
+bool FillLampFaces(const Crystal& crystal, ap::Face (&faces)[ap::kMaxFaces], float& half_surface) {
   const auto& geom = crystal.CfGeom();
   uint32_t count = 0;
   double surface = 0;
-  std::fill(std::begin(plan.faces), std::end(plan.faces), ap::Face{});
+  std::fill(std::begin(faces), std::end(faces), ap::Face{});
   for (int slot = 0; slot < geom.face_cnt; ++slot) {
     if (!geom.face_present[slot]) {
       continue;
@@ -41,11 +44,11 @@ bool FillFaces(const Crystal& crystal, ap::Plan& plan) {
         crystal.GetFn(static_cast<IdType>(count)) != static_cast<IdType>(geom.face_number[slot])) {
       return false;
     }
-    auto& face = plan.faces[count++];
+    auto& face = faces[count++];
     face.count = static_cast<uint32_t>(corners);
     face.normal = divergent::Unit(ReadVec(geom.face_normal + 3 * slot));
     const auto& n = face.normal;
-    face.tangent = n.x == 0 && n.y == 0 ? Vec3{ 1, 0, 0 } : divergent::Unit({ -n.y, n.x, 0 });
+    face.tangent = n.x == 0 && n.y == 0 ? divergent::Vec3{ 1, 0, 0 } : divergent::Unit({ -n.y, n.x, 0 });
     face.up = divergent::Cross(n, face.tangent);
     const float* first = geom.face_vtx + 3 * slot * kCrystalGeomMaxVtxPerFace;
     for (int i = 0; i < corners; ++i) {
@@ -68,9 +71,11 @@ bool FillFaces(const Crystal& crystal, ap::Plan& plan) {
     }
     surface += 0.5 * std::abs(twice);
   }
-  plan.half_surface = static_cast<float>(0.5 * surface);
-  return count > 0 && count == crystal.PolygonFaceCount() && plan.half_surface > 0;
+  half_surface = static_cast<float>(0.5 * surface);
+  return count > 0 && count == crystal.PolygonFaceCount() && half_surface > 0;
 }
+
+namespace {
 
 uint32_t PackSequence(const Crystal& crystal, const std::vector<IdType>& path) {
   uint32_t word = 0, place = 1;
@@ -127,7 +132,7 @@ Box FindDirections(const ap::Plan& plan, uint32_t word, float n) {
           spread = std::max(spread, std::hypot(corner.t - center.t, corner.z - center.z));
         }
       }
-      const auto beam = ap::Evaluate(plan, word, n, center.t, center.z, spread);
+      const auto beam = ap::Evaluate(plan.faces, word, n, center.t, center.z, spread);
       if (beam.area > 0 && beam.transmission > 0) {
         kept.push_back(p);
       }
@@ -178,7 +183,7 @@ double FillGuide(const ap::Plan& plan, uint32_t word, ap::Guide& guide) {
       area[i] += double(du) * dv / ap::kIndices;
       if (InMiddle(row) && InMiddle(column)) {
         const auto disk = ap::ToDisk(u + 0.5f * du, v + 0.5f * dv);
-        const auto beam = ap::Evaluate(plan, word, plan.indices[k], disk.t, disk.z);
+        const auto beam = ap::Evaluate(plan.faces, word, plan.indices[k], disk.t, disk.z);
         at_index[i] = double(du) * dv * disk.jacobian * beam.area * beam.transmission;
         sum += at_index[i];
       }
@@ -278,7 +283,7 @@ std::vector<std::vector<IdType>> LampFaceSequences(const Crystal& crystal, const
 }
 
 const char* MakeLampAperture(const CrystalParam& param, const Crystal& crystal, const FilterConfig& config,
-                             const DeviceFilterDesc& filter, uint32_t integrated, ap::Plan& plan) {
+                             const DeviceFilterDesc& filter, const TransmissionPlan& integrated, ap::Plan& plan) {
   plan.count = 0;
   if (!IsDeterministic(param)) {
     return "requires a fixed crystal shape";
@@ -293,17 +298,17 @@ const char* MakeLampAperture(const CrystalParam& param, const Crystal& crystal, 
   for (uint32_t k = 0; k < ap::kIndices; ++k) {
     plan.indices[k] = crystal.GetRefractiveIndex(kWavelengths[k]);
   }
-  if (!FillFaces(crystal, plan)) {
+  if (!FillLampFaces(crystal, plan.faces, plan.half_surface)) {
     return "unsupported crystal geometry";
   }
   std::vector<uint32_t> words, owned;
   for (const auto& path : paths) {
     const auto word = PackSequence(crystal, path);
     if (word != 0) {
-      const auto bit = path.size() > 3 ? 0u :
-                                         divergent::LampExitBit(static_cast<uint32_t>(path.size()), path[0], path[1],
-                                                                path.size() == 3 ? path[2] : 0);
-      (integrated & bit ? owned : words).push_back(word);
+      const bool own = path.size() <= 3 &&
+                       divergent::OwnsExit(integrated.mask, integrated.pyramid_mask, static_cast<uint32_t>(path.size()),
+                                           path[0], path[1], path.size() == 3 ? path[2] : 0);
+      (own ? owned : words).push_back(word);
     }
   }
   if (words.empty()) {

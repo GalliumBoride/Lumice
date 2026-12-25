@@ -1371,10 +1371,11 @@ __global__ void trace_single_ms_kernel(const float* __restrict__ d_dirs,        
           const bool filter_pass_r = lm_filter::DeviceFilterCheck(
               d_filter_desc[gate_slot_r], d_complex_sub_desc, d_and_term_counts, path_rec, rec_len, d_poly_fn,
               poly_off, exit_world, crystal_config_id);
-          const bool owned = kLamp && divergent_params.transmission_mask && rec_len >= 2u && rec_len <= 3u &&
-              (divergent_params.transmission_mask & divergent::LampExitBit(rec_len,
-                  d_poly_fn[poly_off + path_rec[0]], d_poly_fn[poly_off + path_rec[1]],
-                  rec_len == 3u ? d_poly_fn[poly_off + path_rec[2]] : 0u));
+          const bool owned = kLamp && rec_len >= 2u && rec_len <= 3u &&
+              (divergent_params.transmission_mask | divergent_params.pyramid_mask) != 0u &&
+              divergent::OwnsExit(divergent_params.transmission_mask, divergent_params.pyramid_mask, rec_len,
+                                  d_poly_fn[poly_off + path_rec[0]], d_poly_fn[poly_off + path_rec[1]],
+                                  rec_len == 3u ? d_poly_fn[poly_off + path_rec[2]] : 0u);
           if (filter_pass_r && !owned) {
             lm_pcg::PcgStream gate_f;
             gate_f.seed       = gate_final_mixed_seed;
@@ -4438,7 +4439,7 @@ void CudaTraceBackend::Impl::PrepareLampPlans(bool refresh_plans) {
     RandomNumberGenerator unused{ 0u };
     const Crystal shape = MakeCrystal(unused, layer[ci].crystal_.param_);
     const char* reason = MakeLampAperture(layer[ci].crystal_.param_, shape, layer[ci].filter_, lamp_filters_[ci],
-                                          PlanLampTransmission(ci, shape, 1, 1).mask, plan->paths);
+                                          PlanLampTransmission(ci, shape, 1, 1), plan->paths);
     if (reason) {
       ILOG_VERBOSE(log, "CUDA lamp ordinary tracing: {}", reason);
     } else {
@@ -5005,9 +5006,13 @@ TransmissionPlan CudaTraceBackend::Impl::LaunchCrystalTrace(const LayerExecution
     transmission =
         PlanLampTransmission(crystal.ci, shape, crystal.ci_n, layer.deal.allocation.corrections[crystal.ci]);
     divergent_params.transmission_mask = transmission.mask;
-    if (divergent_params.transmission_mask) {
+    divergent_params.pyramid_mask = transmission.pyramid_mask;
+    if (transmission) {
       Logger& log = logger != nullptr ? *logger : GetGlobalLogger();
-      ILOG_VERBOSE(log, "CUDA lamp transmission mask={} roots={}", divergent_params.transmission_mask, crystal.ci_n);
+      ILOG_VERBOSE(log, "CUDA lamp transmission mask={} roots={}", transmission.mask, crystal.ci_n);
+      if (transmission.pyramid_mask) {
+        ILOG_VERBOSE(log, "CUDA lamp pyramidal transmission mask={}", transmission.pyramid_mask);
+      }
     }
   }
   const bool single_exit =
@@ -5305,7 +5310,7 @@ LayerHandlePtr CudaTraceBackend::TraceLayer(const RootRaySource& roots) {
     any_ci_dispatched = true;
     // Preserve overlap: integrate the complementary transmission after enqueueing
     // trace and its end event, before the layer completion wait.
-    if (transmission.mask) {
+    if (transmission) {
       impl_->AccumulateLayerTransmission(layer, transmission);
     }
     impl_->gate_ray_count_ += ci_n;

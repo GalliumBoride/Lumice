@@ -61,6 +61,8 @@ def test_divergent_cpu_gpu_parity(case, tmp_path):
     rays = 1024 if case == "wide_smooth" else (
         8192 if case in ("plate", "column", "sphere", "smooth_azimuth") else 262144
     )
+    if case == "adaptive" and _GPU == "metal":
+        pytest.skip("Metal integrates the light straight through a sole crystal only")
     doc = lamp_scene(case, ray_num=rays)
     cpu, gpu = [], []
     for seed in _SEEDS:
@@ -268,6 +270,52 @@ def test_mixed_crystals_add_up(backend, allocation, filtered, tmp_path):
     assert any("lamp transmission mask=" in line for line in log)
     assert any("lamp paths=" in line for line in log) == filtered
     assert abs(whole - expected) <= 5 * error + .005 * expected, (whole, expected, error)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not _AVAILABLE or _GPU == "metal", reason="requires an enabled CUDA host")
+@pytest.mark.parametrize("case", ["pyramid", "parry", "random", "irregular"])
+def test_straight_light_of_any_crystal(case, tmp_path):
+    """Both traces hand the light through parallel faces to one integral, whatever the crystal and its orientation."""
+    doc = lamp_scene("plate", ray_num=262147)
+    doc["scene"].update(max_hits=8)
+    doc["scene"]["light_source"].update(altitude=12, azimuth=0, spectrum="D65")
+    crystal = doc["crystal"][0]
+    crystal["axis"]["zenith"].update(mean=90, std=2)
+    crystal["shape"] = dict(height=1.2)
+    if case == "pyramid":
+        crystal["type"] = "pyramid"
+        crystal["shape"] = dict(prism_h=.5, upper_h=.4, lower_h=.4, upper_wedge_angle=28, lower_wedge_angle=28)
+    elif case == "parry":
+        crystal["axis"]["roll"] = dict(type="gauss", mean=0, std=2)
+    elif case == "random":
+        crystal["axis"]["zenith"] = dict(type="uniform", mean=90, std=360)
+    else:
+        crystal["shape"]["face_distance"] = [1, 1.1, .88, 1, 1.05, .96]
+
+    def flux(backend):
+        runs = [_run(doc, tmp_path / "crystal.json", backend, seed) for seed in _SEEDS]
+        values = np.array([r.flt_buf[:, :, 1].sum(dtype=float) / r.emitted_energy for r in runs])
+        return values.mean(), values.var(ddof=1) / len(values), runs[0].log_lines
+
+    cpu, cpu_var, _ = flux("legacy")
+    gpu, gpu_var, log = flux(_GPU)
+    assert any("lamp transmission mask=255 " in line for line in log)
+    assert any("lamp pyramidal transmission mask=4095" in line for line in log) == (case == "pyramid")
+    error = np.sqrt(cpu_var + gpu_var)
+    assert abs(cpu - gpu) <= 5 * error + .005 * cpu, (cpu, gpu, error)
+
+    # The straight light alone, and the same scene once whole and once split.
+    paths = [[1, 2], [2, 1], [3, 6]] + ([[13, 26], [23, 16]] if case == "pyramid" else [])
+    kept = {b: _filtered_flux(doc, tmp_path, b, _path_filter(*paths)) for b in ("legacy", _GPU)}
+    energy = kept[_GPU][2][0].emitted_energy
+    assert np.count_nonzero(kept[_GPU][2][0].flt_buf[:, :, 1]) <= 4
+    error = np.sqrt(kept["legacy"][1] + kept[_GPU][1])
+    assert abs(kept["legacy"][0] - kept[_GPU][0]) <= 5 * error + .005 * kept[_GPU][0], (kept, error)
+    rest = _filtered_flux(doc, tmp_path, _GPU, _path_filter(*paths, action="filter_out"))
+    parts = (kept[_GPU][0] + rest[0]) / energy
+    error = np.sqrt(gpu_var + (kept[_GPU][1] + rest[1]) / energy**2)
+    assert abs(parts - gpu) <= 5 * error + .005 * gpu, (parts, gpu, error)
 
 
 @pytest.mark.slow

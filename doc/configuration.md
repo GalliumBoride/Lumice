@@ -684,12 +684,8 @@ selection correction. It can differ from the all-exit sum. Neither
 extra placements nor integration attempts add roots. A camera edit can
 reuse the tally. Changing entries or proportions starts a new tally.
 
-The entry must be a fixed regular hexagonal prism with six unit face
-distances and no synchronized scalars. Any finite nonzero absolute height
-that produces eight faces qualifies. All sampled refractive indices must
-lie strictly between 1.2 and 1.4. Use free azimuth and roll, fixed,
-`gauss` or `gauss_legacy` zenith, 2–8 hits and
-one view. Use an omnidirectional point or ball with radius at most 10%
+The entry must have a fixed crystal shape: a prism or a pyramid, regular or
+not, in any orientation. Use 2–8 hits and one view. Use an omnidirectional point or ball with radius at most 10%
 of the distance. The limit is inclusive. It compares the shortest decimal
 representations that round back to the stored single-precision values,
 so a radius of 0.33 at a distance of 3.3 qualifies.
@@ -697,10 +693,19 @@ Leave the filter empty or use any filter that judges a path by its
 faces: `raypath`, `entry_exit`, a compound filter made of those, or the
 exclusion of any of them. The integral covers the directed paths among 12,
 21, 36, 47, 58, 63, 74 and 85 that pass the whole filter, symmetry
-included. On Metal, compound filters keep the previous estimator. The
+included. When both wedge angles of a pyramid are equal, its opposite
+pyramidal faces are parallel too, and the CPU and CUDA also cover the
+twelve paths 13–26 to 18–25 and 23–16 to 28–15. On Metal, compound filters keep the previous estimator. The
 integral is independent of side-entry sampling and joins the image and
 exposure anchor once per batch. Other exits, including later internal
 reflections, keep their own contributions.
+Each sample draws a whole orientation and takes the exact overlap of the
+two faces along the ray. A regular hexagonal prism has a quieter integral
+that averages its six equal sides at once. It needs six unit face distances,
+no synchronized scalars, a finite nonzero height that produces eight faces,
+refractive indices strictly between 1.2 and 1.4, free azimuth and roll, and
+a fixed, `gauss` or `gauss_legacy` zenith. The rest of this section is about
+that integral.
 For columns taller than one circumdiameter, transmission between the
 bases samples the relative azimuth over the arc where the shifted bases
 can overlap. The integral includes the arc's share of the full turn and
@@ -713,14 +718,14 @@ precision across batches and GPU readbacks before writing the float
 planes. A batch still contributes to the image and exposure anchor
 when none of its roots generate a traced ray segment.
 
-Grouping, capture, analysis, any `direction` or `crystal` filter and other
+Random crystal shapes, grouping, capture, analysis, any `direction` or `crystal` filter and other
 unsupported combinations retain the previous estimator, which can miss
 parallel transmission or produce large weights.
 
 **Level point lamps and horizontal columns.** These reflections apply at
 any finite, nonzero height that yields a regular prism with eight faces.
 Only direct path sampling on Metal requires an absolute height of 0.05–5.
-Keep the other prism, layer, allocation and view restrictions above.
+Keep the regular prism, layer, allocation and view restrictions above.
 Set the omnidirectional lamp altitude
 and radius to zero, zenith to exactly 90° with no spread, and both azimuth
 and roll to uniform full turns. The three backends integrate external

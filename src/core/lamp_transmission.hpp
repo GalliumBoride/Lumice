@@ -39,22 +39,30 @@ struct LampEntry {
   size_t index = 0;
   double correction = 1;
   const ComplexFilterParam* compound = nullptr;
+  bool pyramids = true;  // Whether the trace leaves out PyramidExitBit exits.
 };
 
+struct ParallelFaces;
+
 struct TransmissionPlan {
-  uint32_t mask = 0;
+  uint32_t mask = 0;  // Of divergent::LampExitBit.
   float height = 0;
   size_t roots = 0;
   size_t attempts = 0;
   size_t equator_attempts = 0;
   size_t entry = 0;
   double correction = 1;
+  uint32_t pyramid_mask = 0;  // Of divergent::PyramidExitBit.
+  // Null for a regular prism that turns freely, which has its own integral.
+  std::shared_ptr<const ParallelFaces> faces;
+  explicit operator bool() const { return (mask | pyramid_mask) != 0; }
   size_t TotalAttempts() const { return attempts + equator_attempts; }
 };
 
 TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
                                   const std::vector<WlEntry>& pool, size_t roots, const LampEntry& entry);
-// The same for a scene with one entry, and nothing for any other scene.
+// The same for a scene with one entry, and nothing for any other scene. Without
+// the pyramidal pairs, which the Metal trace keeps.
 TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
                                   const std::vector<WlEntry>& pool, size_t roots);
 

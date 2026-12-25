@@ -109,6 +109,7 @@ divergent::DeviceParams ParentDeviceDivergentParams(const LampParam& lamp, const
   const auto density = PreparedAxisDensity(axis);
   return { 0u,
            0u,
+           0u,
            MakeDivergentLamp(lamp),
            MakeDivergentBeam(lamp),
            MakeDivergentMedium(lamp),

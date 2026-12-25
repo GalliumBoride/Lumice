@@ -119,6 +119,65 @@ TEST(LampTransmission, CompoundOwnershipEvaluatesEveryClause) {
   EXPECT_EQ(mask({ { straight }, { bent } }), 252u);
 }
 
+TEST(LampTransmission, PyramidalPairsHaveTheirOwnBits) {
+  uint32_t seen = 0;
+  for (uint32_t first = 1; first <= 40; ++first) {
+    for (uint32_t second = 1; second <= 40; ++second) {
+      const auto bit = dv::PyramidExitBit(2, first, second);
+      EXPECT_EQ(seen & bit, 0u);
+      seen |= bit;
+      EXPECT_EQ(dv::PyramidExitBit(3, first, second), 0u);
+      // Never both, so either word may be judged alone.
+      EXPECT_TRUE(bit == 0 || dv::LampExitBit(2, first, second, 0) == 0);
+      EXPECT_EQ(dv::PyramidExitBit(2, second, first) != 0, bit != 0);
+    }
+  }
+  EXPECT_EQ(seen, 0xfffu);
+  EXPECT_NE(dv::PyramidExitBit(2, 13, 26), 0u);
+  EXPECT_NE(dv::PyramidExitBit(2, 25, 18), 0u);
+  EXPECT_FALSE(dv::OwnsExit(255u, 0, 2, 13, 26, 0));
+  EXPECT_TRUE(dv::OwnsExit(0, 1, 2, 13, 26, 0));
+  EXPECT_TRUE(dv::OwnsExit(255u, 0, 2, 3, 6, 0));
+}
+
+// The integral over whole orientations must agree with the folded one wherever
+// both apply. A face distance next to one selects it for the same prism.
+TEST(LampTransmission, WholeOrientationsAgreeWithTheFoldedPrism) {
+  Scene s({ 3, 6 });
+  s.filter.param_ = SimpleFilterParam{ NoneFilterParam{} };
+  s.prism.h_ = { DistributionType::kNoRandom, 1, 0 };
+  SceneConfig scene{};
+  scene.max_hits_ = 8;
+  auto& lamp = scene.light_source_.lamp_.emplace();
+  lamp.distance_ = 20;
+  lamp.altitude_ = 12;
+  lamp.radius_ = 1;
+  lamp.z_max_ = 3;
+  lamp.extinction_ = .02f;
+  auto& setting = scene.ms_.emplace_back().setting_.emplace_back();
+  setting.crystal_proportion_ = 1;
+  setting.crystal_.axis_ = s.axis;
+  auto other = s.prism;
+  other.d_[0] = { DistributionType::kNoRandom, std::nextafter(1.f, 2.f), 0 };
+  const auto total = [&](const PrismCrystalParam& prism, bool whole) {
+    setting.crystal_.param_ = prism;
+    const auto plan = PlanTransmission(scene, s.crystal, s.Descriptor(), s.pool, size_t{ 1 } << 25, LampEntry{});
+    EXPECT_EQ(plan.mask, 255u);
+    EXPECT_EQ(plan.faces != nullptr, whole);
+    std::optional<RandomNumberGenerator> stream;
+    double sum = 0;
+    for (const auto& sample : SampleTransmission(scene, plan, s.pool, 42, stream)) {
+      sum += sample.weight;
+    }
+    return sum;
+  };
+  for (const float center : { 0.f, 40.f, 90.f }) {
+    setting.crystal_.axis_.latitude_dist = { DistributionType::kGaussian, center, 5 };
+    const double folded = total(s.prism, false);
+    EXPECT_NEAR(total(other, true), folded, .015 * folded) << center;
+  }
+}
+
 TEST(LampTransmission, EquatorialExitPartition) {
   Scene s({ 3, 1, 6 });
   s.prism.h_ = { DistributionType::kNoRandom, 1, 0 };
@@ -182,8 +241,10 @@ TEST(LampTransmission, EquatorialExitPartition) {
   axis.latitude_dist = { DistributionType::kNoRandom, -1e-8f, 0 };
   EXPECT_EQ(mask(), 255u);
   axis.latitude_dist = s.axis.latitude_dist;
+  // A fixed roll leaves the straight pairs to the integral over orientations.
   axis.roll_dist = { DistributionType::kNoRandom, 0, 0 };
-  EXPECT_EQ(mask(), 0u);
+  EXPECT_EQ(mask(), 255u);
+  EXPECT_EQ(mask(9), 0u);
 }
 
 TEST(LampTransmission, DeviceMomentBandsSpanFinitePlacementWeights) {

@@ -51,6 +51,7 @@
 #include "core/device_filter_desc.hpp"
 #include "core/exit_seam.hpp"
 #include "core/lamp_aperture.hpp"
+#include "core/lamp_transmission.hpp"
 #include "core/raypath.hpp"
 #include "core/shared/lamp_aperture_shared.h"
 #include "cuda_test_helpers.hpp"  // scrum-328.2 Step 5: shared scene / render fixtures
@@ -553,7 +554,8 @@ TEST(CudaRichExit, DirectedLampEntryAndFlux) {
   const auto cdf = spectral::WavelengthCdf(pool, lm_pcg::kUniformCount);
   const auto desc = detail::BuildDeviceFilterDesc(setting.filter_, crystal, setting.crystal_.axis_);
   const auto plan = std::make_unique<aperture::Plan>();
-  ASSERT_EQ(MakeLampAperture(setting.crystal_.param_, crystal, setting.filter_, desc, 0, *plan), nullptr);
+  ASSERT_EQ(MakeLampAperture(setting.crystal_.param_, crystal, setting.filter_, desc, TransmissionPlan{}, *plan),
+            nullptr);
   double error = 0, mass = 0;
   for (uint32_t i = 0; i < kCheck; ++i) {
     const auto index = static_cast<uint32_t>(host.count) + i;
