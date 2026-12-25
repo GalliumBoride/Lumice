@@ -55,6 +55,20 @@ void QueryInspectorBoundaries(const InspectorInput& input, const LUMICE_AnalyzeM
 const char* BoundaryStatusName(int status);
 const char* BoundaryEndName(int end);
 
+// Only the sky polyline and literal identity are retained. A grazing node
+// cannot be selected as a representative finite-aperture ray.
+struct GrazingLine {
+  int kind, member, step;
+  std::vector<std::array<double, 3>> sky;
+};
+struct GrazingOverlay {
+  std::vector<GrazingLine> lines;
+  std::vector<BoundaryTrace> reports;
+  bool incomplete = false;
+};
+GrazingOverlay QueryInspectorGrazing(const InspectorInput& input, const LUMICE_AnalyzeManifold& manifold,
+                                     const CurveSet& curves, QueryTicket* ticket = nullptr);
+
 struct ChromaticData {
   int internal_index = -1;  // -1 position; >=1 internal TIR onset, never merged
   LUMICE_ErrorCode error = LUMICE_OK;

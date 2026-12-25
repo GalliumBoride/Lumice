@@ -148,6 +148,12 @@ struct WorkspaceCleanup {
       ImGui::LogFinish();
     }
     const auto reset = [] {
+      for (int i = 0; i < 2; ++i) {
+        gui::WorkspaceInspector().Apply({ gui::InspectorEdit::Kind::kGrazing, i });
+      }
+      // These session preferences intentionally survive scene changes.
+      // Do not let one screenshot fixture determine the next test's defaults.
+      gui::WorkspaceInspector().Apply({ gui::InspectorEdit::Kind::kCorridorWalls });
       gui::WorkspaceInspector().Apply({ gui::InspectorEdit::Kind::kSkyMap });
       gui::ResetAnalyzeWorkspace(false);
     };
@@ -557,6 +563,57 @@ bool SameRowsAsFrame(std::uint8_t symmetry) {
 }  // namespace
 
 void RegisterAnalyzeWorkspaceV2Tests(ImGuiTestEngine* engine) {
+  {
+    auto* test = IM_REGISTER_TEST(engine, "analyze_workspace_v2", "grazing_layers_column_31582");
+    test->GuiFunc = DrawFixture;
+    test->TestFunc = [](ImGuiTestContext* ctx) {
+      StartWorkspace(ctx);
+      const WorkspaceCleanup cleanup{ ctx };
+      SeedMappedScene();
+      auto& crystal = gui::g_state.crystals[1];
+      crystal.height = 1;
+      crystal.zenith = { gui::AxisDistType::kGauss, 90, 0.1f };
+      crystal.roll = { gui::AxisDistType::kUniform, 0, 360 };
+      crystal.axis_preset = gui::AxisPreset::kColumn;
+      gui::g_state.sun.altitude = 20;
+      gui::g_state.analysis.list.SetReadSymmetry(0);
+      IM_CHECK(InstallPayload(ctx, Payload({ Entry("C0:3-1-5-8-2", 80, 0, 0, { 3, 1, 5, 8, 2 }) })));
+      g_probe.upload_picture = true;
+      gui::g_state.renderer.lens_type = gui::kLensTypeDualFisheyeEqualArea;
+      ctx->Yield(3);
+      ctx->ItemClick(RowRef("C0:3-1-5-8-2").c_str());
+      auto& runtime = gui::WorkspaceInspector();
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      IM_CHECK(!runtime.Snapshot().grazing);
+      ToggleCanvasLayer(ctx, "mc");
+      ToggleCanvasLayer(ctx, "tir_arcs");
+      ToggleCanvasLayer(ctx, "entry_grazing");
+      ToggleCanvasLayer(ctx, "exit_grazing");
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      IM_CHECK(runtime.Snapshot().grazing != nullptr);
+      IM_CHECK(!runtime.Snapshot().grazing->incomplete);
+      const auto& lines = runtime.Snapshot().grazing->lines;
+      IM_CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& line) {
+        return line.kind == LUMICE_ANALYZE_ENTRY_GRAZING && line.step == 0;
+      }));
+      IM_CHECK(std::any_of(lines.begin(), lines.end(), [](const auto& line) {
+        return line.kind == LUMICE_ANALYZE_EXIT_GRAZING && line.step == 4;
+      }));
+      const auto& enabled = runtime.Display().grazing;
+      IM_CHECK(std::all_of(enabled.begin(), enabled.end(), [](bool layer) { return layer; }));
+      IM_CHECK(CaptureWorkspace(ctx, "grazing_column_31582.png"));
+      ctx->ItemClick(kLayers);
+      ctx->SetRef("//$FOCUSED");
+      ctx->Yield(2);
+      IM_CHECK(CaptureWorkspace(ctx, "grazing_layers_menu.png"));
+      ClosePopup(ctx);
+      ToggleCanvasLayer(ctx, "corridor_walls");
+      ToggleCanvasLayer(ctx, "density");
+      ToggleCanvasLayer(ctx, "tir_arcs");
+      IM_CHECK(WaitForWorker(ctx, [&] { return !runtime.Busy(); }));
+      IM_CHECK(CaptureWorkspace(ctx, "grazing_column_31582_aperture.png"));
+    };
+  }
   {
     auto* test =
         IM_REGISTER_TEST(engine, "analyze_workspace_v2", "tir_arcs_and_geometry_walls_share_real_camera_and_cursor");

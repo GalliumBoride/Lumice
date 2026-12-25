@@ -12,6 +12,40 @@ namespace vm = lumice::presenter;
 namespace fixture = lumice::test;
 using Kind = gui::InspectorEdit::Kind;
 
+TEST(InspectorRuntimeChain, GrazingQueriesAreLazyCachedAndDoNotMoveTheCursor) {
+  auto input = fixture::InspectorPrism();
+  input.law.roll = { 1, 0, 360 };
+  input.ensemble.roll = { 1, 0, 360 };
+  gui::AnalyzeRuntime runtime;
+  runtime.SetInspectorOpen(false);
+  runtime.Open(input);
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  EXPECT_FALSE(runtime.Display().ShowGrazing());
+  EXPECT_FALSE(runtime.Snapshot().grazing);
+  ASSERT_TRUE(runtime.Model().Selection().arc);
+  const auto cursor = *runtime.Model().Selection().arc;
+  const auto count = runtime.Model().Curves().curves.size();
+  auto toggle = fixture::InspectorCommand(Kind::kGrazing, 0);
+  toggle.enabled = true;
+  runtime.Apply(toggle);
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  const auto overlay = runtime.Snapshot().grazing;
+  ASSERT_TRUE(overlay);
+  EXPECT_FALSE(overlay->incomplete);
+  EXPECT_FALSE(overlay->lines.empty());
+  EXPECT_EQ(runtime.Model().Curves().curves.size(), count);
+  ASSERT_TRUE(runtime.Model().Selection().arc);
+  EXPECT_EQ(runtime.Model().Selection().arc->curve, cursor.curve);
+  EXPECT_EQ(runtime.Model().Selection().arc->node, cursor.node);
+  toggle.index = 1;
+  runtime.Apply(toggle);
+  EXPECT_FALSE(runtime.Busy());
+  EXPECT_EQ(runtime.Snapshot().grazing, overlay);
+  runtime.Open(fixture::InspectorPrism());
+  ASSERT_TRUE(fixture::DrainInspector(runtime));
+  EXPECT_FALSE(runtime.Snapshot().grazing);
+}
+
 TEST(InspectorRuntimeChain, TirPiecesKeepLiteralNativeProfilesRefusalsAndDisplayOnlyWalls) {
   auto input = fixture::InspectorPrism();
   input.faces = { 3, 5, 1, 7 };

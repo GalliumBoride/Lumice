@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <future>
 #include <list>
@@ -20,6 +21,8 @@ struct InspectorDisplay {
   bool info = true, full_range = false, rgb_transmission = false;
   bool collapsed_density = false, sky_map = true;
   bool tir_markers = false, optical_bounds = false, corridor_walls = false;
+  std::array<bool, 2> grazing{};  // entry, exit
+  bool ShowGrazing() const { return grazing[0] || grazing[1]; }
   int active_event = -1, hovered_event = -1;  // Transient indices in the selected curve's spectral snapshot.
   int pinned_step = -1, preview_step = -1;    // Literal interface indices; not cached with query results.
   unsigned factors = 31;
@@ -42,6 +45,7 @@ struct InspectorRaster {
   bool requested = false;
 };
 struct InspectorSnapshot {
+  std::shared_ptr<const presenter::GrazingOverlay> grazing;
   std::map<int, presenter::CurveDetails> profiles;
   presenter::PointPayload point;
   std::shared_ptr<const presenter::CollapsedSection> collapsed;
@@ -96,6 +100,7 @@ struct InspectorEdit {
     kRgb,
     kTirMarkers,
     kCorridorWalls,
+    kGrazing,
     kActiveEvent,
     kHoveredEvent,
     kPinStep,
@@ -154,6 +159,7 @@ class AnalyzeRuntime {
   enum class Work {
     kTrace,
     kBoundaries,
+    kGrazing,
     kSelection,
     kFiber,
     kDensityProfile,
@@ -175,6 +181,10 @@ class AnalyzeRuntime {
   };
   bool BandSumEnabled() const { return band_sum_enabled_ || (inspector_sky_requested_ && display_.sky_map); }
   bool SpectralEnabled() const { return display_.rgb_transmission || display_.tir_markers; }
+  bool IndependentWork() const {
+    return active_work_ == Work::kBandSum || active_work_ == Work::kTerrain || active_work_ == Work::kSphere ||
+           active_work_ == Work::kBoundaries || active_work_ == Work::kGrazing;
+  }
   void SaveCache();
   void ResetPointDerivedSnapshot();
   void Activate();

@@ -390,6 +390,17 @@ void DrawInspectorReadouts(const InspectorFrame& frame, InspectorEdits& edits) {
     ImGui::TextWrapped(
         "Finite sampled search, not complete; zero pieces means no sampled segments, not absent support.");
   }
+  if (frame.display.ShowGrazing() && frame.data.grazing) {
+    ImGui::TextWrapped(
+        "Grazing limits use infinite faces and allow partial reflections. Small components can escape sampling.");
+    for (const auto& report : frame.data.grazing->reports) {
+      const auto& c = report.info.coverage;
+      ImGui::TextWrapped(
+          "Member %d / %s / error %d / %d pieces / grid %d / %d unresolved / %d degenerate / %d failed projections",
+          report.member_index, presenter::BoundaryStatusName(report.info.status), report.error, report.info.piece_count,
+          c.grid_n, c.unresolved_cells, c.degenerate_cells, c.failed_projections);
+    }
+  }
   ImGui::TextUnformatted("u-Sphere coverage");
   if (frame.data.sphere) {
     const auto& data = *frame.data.sphere;
