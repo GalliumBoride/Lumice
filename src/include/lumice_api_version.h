@@ -653,6 +653,7 @@
 // 505: recompile scene clients: GridLine 24 -> 36, RenderParam 6460 -> 9560 (pixel strokes,
 // marker-relative circles and custom horizon style).
 // 506: LUMICE_SetRenderImageEnabled (additive).
-#define LUMICE_API_VERSION 506
+// 507: LUMICE_AnalyzeTraceGrazingBoundariesControlled, entry and exit grazing limits (additive).
+#define LUMICE_API_VERSION 507
 
 #endif  // LUMICE_API_VERSION_H_
