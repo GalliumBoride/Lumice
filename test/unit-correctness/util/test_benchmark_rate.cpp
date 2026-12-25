@@ -198,6 +198,21 @@ TEST(BenchmarkRate, DrainWindowNeverClosesEarlyOnMergedOrShortDrains) {
   }
 }
 
+// A late poll that sees three drains at once counts as three, not as a new drain size that the rest
+// of the window would then be measured in.
+TEST(BenchmarkRate, DrainWindowCountsAMergedPollByItsRays) {
+  DrainWindowTracker window(3);
+  std::uint64_t rays = 0;
+  for (const std::uint64_t drain : { 1, 2, 4, 8, 8 }) {
+    rays += drain;
+    EXPECT_FALSE(window.Observe(rays, static_cast<double>(rays)));
+  }
+  rays += 24;
+  EXPECT_TRUE(window.Observe(rays, static_cast<double>(rays)));
+  EXPECT_EQ(window.FirstRays(), 15u);
+  EXPECT_EQ(window.Drains(), 4);
+}
+
 TEST(BenchmarkRate, DrainWindowStaysOpenUntilEnoughDrainsLanded) {
   DrainWindowTracker window(3);
   window.Observe(8, 1.0);

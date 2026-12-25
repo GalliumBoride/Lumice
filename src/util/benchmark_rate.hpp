@@ -52,10 +52,11 @@ constexpr const char* RateBasisName(RateBasis basis) {
 // drain, then the poll by which `windows` times its rays have landed on top.
 //
 // The counter moves in whole drains. Their size grows for the first few of a run (XyzDrainRamp,
-// src/core/xyz_drain_ramp.hpp), so a jump larger than any before it restarts the window there.
-// A drain can also come early, when the engine runs out of queued batches; counting rays rather
-// than jumps keeps such a short one from passing for a full one. A coarse poll that merges several
-// drains only widens the window. Both ends are raw counter reads, so the rate is honest either way.
+// src/core/xyz_drain_ramp.hpp), so a jump larger than any before it restarts the window there,
+// until a second one of the same size has shown that the growth is over. A drain can also come
+// early, when the engine runs out of queued batches; counting rays rather than jumps keeps such a
+// short one from passing for a full one, and a late poll that merges several from passing for one.
+// Both ends are raw counter reads, so the rate is honest either way.
 class DrainWindowTracker {
  public:
   explicit DrainWindowTracker(int windows) : windows_(windows) {}
@@ -66,8 +67,9 @@ class DrainWindowTracker {
       return false;
     }
     const std::uint64_t jump = rays - last_rays_;
+    const bool growing = Drains() == 0;
     last_rays_ = rays;
-    if (jump > drain_rays_) {
+    if (growing && jump > drain_rays_) {
       drain_rays_ = jump;
       first_rays_ = rays;
       first_sec_ = now_sec;
@@ -92,7 +94,7 @@ class DrainWindowTracker {
  private:
   int windows_;
   bool closed_ = false;
-  std::uint64_t drain_rays_ = 0;  // largest jump so far
+  std::uint64_t drain_rays_ = 0;  // largest jump while they were growing
   std::uint64_t last_rays_ = 0;
   std::uint64_t first_rays_ = 0;
   std::uint64_t final_rays_ = 0;
