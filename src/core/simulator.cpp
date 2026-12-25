@@ -1386,7 +1386,10 @@ void Simulator::DrainDeviceXyz(TraceBackend* backend) {
   // a SimData carrying the WINDOW-aggregated root/crystal counts, enqueue it, and
   // reset the window. ReadbackXyzAccum zeroes the device buffer after the copy so
   // the next window starts clean. No-op when nothing has accumulated.
-  if (!xyz_win_.pending) {
+  // Also a no-op once the data queue is shut, which a server stop does before it stops the
+  // workers: the window would be dropped at the queue, and reading a full plane back for that
+  // is time every commit of a dragged slider waits for. It dies with this Run()'s backend.
+  if (!xyz_win_.pending || data_queue_->IsShutdown()) {
     return;
   }
   SimData sim_data;

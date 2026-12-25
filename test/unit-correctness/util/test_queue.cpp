@@ -31,6 +31,17 @@ using lumice::Queue;
 // Correctness tests
 // ---------------------------------------------------------------------------
 
+TEST(QueueTest, IsShutdownFollowsShutdownAndStart) {
+  Queue<int> q;
+  EXPECT_FALSE(q.IsShutdown());
+  q.Shutdown();
+  EXPECT_TRUE(q.IsShutdown());
+  q.Emplace(1);  // dropped, which is what a producer asks IsShutdown() to avoid preparing for
+  q.Start();
+  EXPECT_FALSE(q.IsShutdown());
+  EXPECT_TRUE(q.Empty());
+}
+
 TEST(QueueTest, FifoOrderSPSC) {
   Queue<int> q;
   constexpr int kN = 100;

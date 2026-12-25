@@ -40,6 +40,13 @@ class Queue {
     return q_.empty();
   }
 
+  // Whether Shutdown() has run since the last Start(). Lets a producer skip making something
+  // expensive that Emplace would only drop.
+  bool IsShutdown() {
+    std::unique_lock lock(q_mutex_);
+    return shutdown_;
+  }
+
   // Removes every element still waiting and hands them to the caller in FIFO order.
   // Deliberately NOT Shutdown(): the queue stays open, a blocked Get() stays blocked,
   // and nothing about the queue's lifecycle changes — this only says "these particular
