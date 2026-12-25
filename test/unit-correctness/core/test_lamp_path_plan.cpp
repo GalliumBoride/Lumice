@@ -247,6 +247,30 @@ TEST(LampTransmission, EquatorialExitPartition) {
   EXPECT_EQ(mask(9), 0u);
 }
 
+// Straight light meets two faces, so a trace that goes on for longer changes
+// nothing about it. Only Metal stops at eight hits, as above.
+TEST(LampTransmission, StraightLightNeedsTwoHitsAndNoUpperLimit) {
+  Scene s({ 3, 6 });
+  s.filter.param_ = SimpleFilterParam{ NoneFilterParam{} };
+  s.prism.h_ = { DistributionType::kNoRandom, 1, 0 };
+  SceneConfig scene{};
+  scene.light_source_.lamp_.emplace().distance_ = 20;
+  auto& setting = scene.ms_.emplace_back().setting_.emplace_back();
+  setting.crystal_proportion_ = 1;
+  setting.crystal_.param_ = s.prism;
+  setting.crystal_.axis_ = s.axis;
+  auto fixed_roll = s.axis;
+  fixed_roll.roll_dist = { DistributionType::kNoRandom, 0, 0 };
+  for (const auto& axis : { s.axis, fixed_roll }) {
+    setting.crystal_.axis_ = axis;
+    for (const size_t hits : { 1, 2, 8, 9, 64 }) {
+      scene.max_hits_ = hits;
+      EXPECT_EQ(PlanTransmission(scene, s.crystal, s.Descriptor(), s.pool, 65, LampEntry{}).mask, hits < 2 ? 0u : 255u)
+          << hits << " hits";
+    }
+  }
+}
+
 TEST(LampTransmission, DeviceMomentBandsSpanFinitePlacementWeights) {
   for (float weight : { std::numeric_limits<float>::min(), std::nextafter(0x1p-62f, 0.0f), 0x1p-62f, 1.0f,
                         std::nextafter(0x1p34f, 0.0f), 0x1p34f, std::numeric_limits<float>::max() }) {

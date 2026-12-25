@@ -172,7 +172,7 @@ TransmissionPlan PlanParallelFaces(const CrystalParam& param, const Crystal& cry
   for (uint8_t i = 0; i < count; ++i) {
     for (uint8_t j = 0; j < count; ++j) {
       const auto straight = dv::LampExitBit(2, gate.Label(i), gate.Label(j), 0);
-      const auto pyramidal = entry.pyramids ? dv::PyramidExitBit(2, gate.Label(i), gate.Label(j)) : 0u;
+      const auto pyramidal = entry.extended ? dv::PyramidExitBit(2, gate.Label(i), gate.Label(j)) : 0u;
       const auto sum = aperture::AddScaled(shape->faces[i].normal, shape->faces[j].normal, 1);
       const uint8_t path[] = { i, j };
       // Two wedge angles that differ do not make parallel faces.
@@ -236,7 +236,7 @@ bool HasSingleLampEntry(const SceneConfig& scene) {
 TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
                                   const std::vector<WlEntry>& pool, size_t roots) {
   LampEntry entry;
-  entry.pyramids = false;
+  entry.extended = false;
   return HasSingleLampEntry(scene) ? PlanTransmission(scene, crystal, filter, pool, roots, entry) : TransmissionPlan{};
 }
 
@@ -250,7 +250,7 @@ TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& cryst
   if (light.beam_ || !WithinTransmissionRadius(light)) {
     return {};
   }
-  const bool straight_pairs = scene.max_hits_ >= 2 && scene.max_hits_ <= 8;
+  const bool straight_pairs = scene.max_hits_ >= 2 && (entry.extended || scene.max_hits_ <= 8);
   const auto latitude = axis.latitude_dist.type;
   float height;
   if ((latitude != DistributionType::kNoRandom && latitude != DistributionType::kGaussian &&

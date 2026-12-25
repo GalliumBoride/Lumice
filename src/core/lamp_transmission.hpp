@@ -39,7 +39,9 @@ struct LampEntry {
   size_t index = 0;
   double correction = 1;
   const ComplexFilterParam* compound = nullptr;
-  bool pyramids = true;  // Whether the trace leaves out PyramidExitBit exits.
+  // False on Metal, whose trace keeps the PyramidExitBit exits and leaves out
+  // the straight ones up to eight hits only.
+  bool extended = true;
 };
 
 struct ParallelFaces;
@@ -61,8 +63,8 @@ struct TransmissionPlan {
 
 TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
                                   const std::vector<WlEntry>& pool, size_t roots, const LampEntry& entry);
-// The same for a scene with one entry, and nothing for any other scene. Without
-// the pyramidal pairs, which the Metal trace keeps.
+// The same for a scene with one entry, and nothing for any other scene, with
+// `extended` false.
 TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
                                   const std::vector<WlEntry>& pool, size_t roots);
 

@@ -685,7 +685,8 @@ extra placements nor integration attempts add roots. A camera edit can
 reuse the tally. Changing entries or proportions starts a new tally.
 
 The entry must have a fixed crystal shape: a prism or a pyramid, regular or
-not, in any orientation. Use 2–8 hits and one view. Use an omnidirectional point or ball with radius at most 10%
+not, in any orientation. Use at least two hits and one view. Metal also needs
+at most eight hits. Use an omnidirectional point or ball with radius at most 10%
 of the distance. The limit is inclusive. It compares the shortest decimal
 representations that round back to the stored single-precision values,
 so a radius of 0.33 at a distance of 3.3 qualifies.
