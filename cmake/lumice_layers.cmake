@@ -284,6 +284,7 @@ set(LUMICE_LAYER_sim_FILES
   core/lamp_aperture.hpp
   core/lamp_path_plan.cpp
   core/lamp_path_plan.hpp
+  core/plane_pool.hpp
   core/prism_path_geometry.cpp
   core/prism_path_geometry.hpp
   core/lamp_transmission.cpp

@@ -401,6 +401,8 @@ class ServerImpl {
 
   QueuePtrS<SimBatch> scene_queue_;
   QueuePtrS<SimData> data_queue_;
+  // Shared by the simulators, which fill planes, and the renderers, which may keep one as a picture.
+  std::shared_ptr<PlanePool> plane_pool_ = std::make_shared<PlanePool>();
 
   // The server's principal worker group: the single GPU engine on the GPU route, the
   // legacy multi-worker set on the CPU route. Every "is this the single-engine route"
@@ -894,7 +896,7 @@ ServerImpl::ServerImpl(int num_workers, uint32_t sim_seed, BackendKind preferred
             static_cast<int>(preferred_backend));
   for (int i = 0; i < worker_count; i++) {
     uint32_t worker_seed = sim_seed != 0 ? sim_seed + static_cast<uint32_t>(i) : 0u;
-    simulators_.emplace_back(scene_queue_, data_queue_, worker_seed);
+    simulators_.emplace_back(scene_queue_, data_queue_, worker_seed, plane_pool_);
   }
   // The pool is seeded by the SAME per-index rule as the principal group, from the same
   // base, on purpose: the two groups never run in the same session, so overlapping seeds
@@ -904,7 +906,7 @@ ServerImpl::ServerImpl(int num_workers, uint32_t sim_seed, BackendKind preferred
   // toggle, not only across sessions of one server.
   for (int i = 0; i < analysis_pool_worker_count; i++) {
     uint32_t worker_seed = sim_seed != 0 ? sim_seed + static_cast<uint32_t>(i) : 0u;
-    analysis_pool_simulators_.emplace_back(scene_queue_, data_queue_, worker_seed);
+    analysis_pool_simulators_.emplace_back(scene_queue_, data_queue_, worker_seed, plane_pool_);
     // Pinned to CPU for life: not by SetPreferredBackend below or later (which
     // deliberately addresses simulators_ only), nor by the env override — the analysis
     // session's SetAnalysisForceCpu makes even that moot, but the pool's own preference
@@ -1394,7 +1396,7 @@ Error ServerImpl::CommitConfig(const nlohmann::json& config_json, bool* out_reus
         // Y-lane per class (empty table → no lanes, pre-336 behavior). The sun comes from the
         // scene, not the renderer: it is what the angular-distance annotations are measured from.
         consumers_.emplace_back(std::make_shared<RenderConsumer>(r, render_thread_budget_, active_class_table_,
-                                                                 reference_light, renderer_index));
+                                                                 reference_light, renderer_index, plane_pool_));
         ++renderer_index;
       }
       consumers_.emplace_back(std::make_shared<StatsConsumer>());
@@ -2413,7 +2415,7 @@ void ServerImpl::ConsumeData() {
         // crystal count is the opposite case; see the chunk fill below.)
         if (deliver_whole) {
           for (auto& c : consumers_) {
-            c->Consume(sim_data);
+            c->ConsumeOwned(sim_data);
           }
         } else {
           size_t exit_count = sim_data.outgoing_w_.size();
@@ -2531,6 +2533,9 @@ void ServerImpl::ConsumeData() {
         has_ever_consumed_ = true;
         ILOG_DEBUG(logger_, "ConsumeData: 0-exit batch (all filtered) — marking valid_data, zero snapshot");
       }
+    }
+    for (auto& plane : sim_data.xyz_pixel_data_) {
+      plane_pool_->Give(std::move(plane));  // empty where a renderer kept it
     }
     // scrum-312 third-clock: a windowed device-fused SimData stands in for N
     // per-wavelength calls (sim_scene_credit_ == N); all other paths credit 1.

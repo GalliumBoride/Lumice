@@ -45,6 +45,7 @@ add_executable(unit_correctness_test
   "${PROJ_TEST_DIR}/unit-correctness/core/test_rng.cpp"
   "${PROJ_TEST_DIR}/unit-correctness/core/test_wl_stratifier.cpp"
   "${PROJ_TEST_DIR}/unit-correctness/core/test_xyz_drain_ramp.cpp"
+  "${PROJ_TEST_DIR}/unit-correctness/core/test_plane_pool.cpp"
   # Portable sampling helpers (support/portable_random.hpp): the mt19937-direct replacements
   # for std::*_distribution used wherever a test must draw the same samples on every stdlib.
   "${PROJ_TEST_DIR}/unit-correctness/core/test_portable_random.cpp"
@@ -146,6 +147,8 @@ add_executable(unit_correctness_test
   # forms, lane_y_ on both fold forms, total_intensity_): 1e7 identical rays into one pixel must
   # hold the CMF ratio and the closed-form magnitude to 1e-5.
   "${PROJ_TEST_DIR}/unit-correctness/server/test_render_consumer_fp32_accum_oracle.cpp"
+  # The first device plane of a run stands for its own snapshot; same picture as the summed one.
+  "${PROJ_TEST_DIR}/unit-correctness/server/test_render_consumer_sole_plane.cpp"
   "${PROJ_TEST_DIR}/unit-correctness/server/test_render_consumer_exposure_scale.cpp"
   "${PROJ_TEST_DIR}/unit-correctness/server/test_render_consumer_post_snapshot_fusion.cpp"
   "${PROJ_TEST_DIR}/unit-correctness/server/test_render_consumer_print_mode.cpp"

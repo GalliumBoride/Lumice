@@ -13,6 +13,7 @@
 #include "config/light_config.hpp"
 #include "config/render_config.hpp"
 #include "core/annotation_overlay.hpp"  // annotation::CanvasPoint / MarkerId (marker_points_)
+#include "core/plane_pool.hpp"
 #include "server/consumer.hpp"
 #include "util/logger.hpp"
 
@@ -133,14 +134,20 @@ class RenderConsumer : public IConsume {
   // test that constructs one consumer wants, and it is safe to be wrong about only in the
   // sense that ConsumeDeviceFused validates the plane's shape against config_ at runtime
   // (release-safe, not an assert) and warns rather than reading a wrong-sized plane.
+  // `planes` takes back a device plane this consumer kept, once no picture made from it is left.
   explicit RenderConsumer(RenderConfig config, int thread_budget, ColorClassTable class_table = ColorClassTable{},
-                          SunParam sun = SunParam{ 0.0f, 0.0f, 0.5f }, size_t renderer_index = 0);
+                          SunParam sun = SunParam{ 0.0f, 0.0f, 0.5f }, size_t renderer_index = 0,
+                          std::shared_ptr<PlanePool> planes = std::make_shared<PlanePool>());
 
   void Consume(const SimData& data) override;
+  // Takes this renderer's device plane out of the batch when it can stand for the picture as it is
+  // (see sole_plane_), and is Consume() otherwise.
+  void ConsumeOwned(SimData& data) override;
   // S1 device-fused (scrum-302): fold a backend-accumulated XYZ pixel buffer
   // into internal_xyz_. Split out of Consume() to keep that hot projection path
-  // within the cognitive-complexity budget.
-  void ConsumeDeviceFused(const SimData& data);
+  // within the cognitive-complexity budget. `own_plane` is this renderer's plane
+  // when the caller lets go of it, null when it is only lent.
+  void ConsumeDeviceFused(const SimData& data, std::vector<float>* own_plane = nullptr);
   void PrepareSnapshot() override;
   void CountEffectivePixels();
   void PostSnapshot() override;
@@ -336,6 +343,8 @@ class RenderConsumer : public IConsume {
 
  private:
   void AccumulateTransmission(const SimData& data);
+  void AdoptPlane(std::vector<float>&& plane, const SimData& data);
+  void SettleSums();
 
   // task-339.3: per-class lane accumulation, split out of Consume() to keep its
   // cognitive complexity bounded. For each ray it evaluates the class predicate
@@ -617,6 +626,17 @@ class RenderConsumer : public IConsume {
   // double sum is exact. The snapshot the readers see (snapshot_xyz_) stays float: one
   // rounding at publish time, not one per ray.
   std::unique_ptr<double[]> internal_xyz_;
+  // The first device plane since Reset, for as long as it is all there is. It is its own snapshot:
+  // widening it into a zeroed internal_xyz_ and narrowing that again gives back the same floats. A
+  // run that a dragged slider replaces after one picture therefore never clears, adds to or narrows
+  // the doubles, which is most of what such a run costs on the CPU.
+  std::shared_ptr<float[]> sole_plane_;
+  std::shared_ptr<PlanePool> planes_;
+  // The elements of sole_plane_ that direct lamp light was added to, each with its unrounded sum.
+  std::vector<std::pair<size_t, double>> sole_plane_sums_;
+  // Whether internal_xyz_ still lacks what arrived since Reset (sole_plane_, or nothing at all).
+  // SettleSums brings it up to date; whatever adds to internal_xyz_ or narrows it calls that first.
+  bool sums_behind_ = true;
   // The far side's share of internal_xyz_, W*H*3 doubles, allocated only when
   // NeedsFarXyzShadow(config_). internal_xyz_ keeps the near+far total — the raw XYZ the C API
   // exports and the exposure anchors read, neither of which `visible` may touch — and this is the

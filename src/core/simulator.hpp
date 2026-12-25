@@ -19,6 +19,7 @@
 #include "core/device_filter_desc.hpp"
 #include "core/geo3d.hpp"
 #include "core/math.hpp"
+#include "core/plane_pool.hpp"
 #include "core/shared/ray_allocation_shared.hpp"
 #include "core/xyz_drain_ramp.hpp"
 #include "util/logger.hpp"
@@ -113,7 +114,10 @@ class Simulator {
     kRunning,
   };
 
-  Simulator(QueuePtrS<SimBatch> config_queue, QueuePtrS<SimData> data_queue, uint32_t seed = 0);
+  // `planes` is where device pictures are read into; a caller that gives them back when it is done
+  // shares its pool here, any other leaves it out.
+  Simulator(QueuePtrS<SimBatch> config_queue, QueuePtrS<SimData> data_queue, uint32_t seed = 0,
+            std::shared_ptr<PlanePool> planes = std::make_shared<PlanePool>());
   Simulator(const Simulator& other) = delete;
   Simulator(Simulator&& other) noexcept;
   ~Simulator() = default;
@@ -364,8 +368,7 @@ class Simulator {
   // Size sim_data.xyz_pixel_data_ to one W_i*H_i*3 plane per entry of `dims` and read every
   // plane + landed weight back through one ReadbackXyzAccum call. Shared by the two
   // device-fused drain sites (third-clock window / legacy per-batch).
-  static void ReadbackDevicePlanes(TraceBackend& backend, const std::vector<std::pair<int, int>>& dims,
-                                   SimData& sim_data);
+  void ReadbackDevicePlanes(TraceBackend& backend, const std::vector<std::pair<int, int>>& dims, SimData& sim_data);
   // One `RayAllocationOnline: layer L entry E: p= q= rays=` line per (layer, entry)
   // of `online`, at the cadence Accumulate reports (each doubling of the first
   // layer's dealt count). The only signal of the online q that crosses the process
@@ -406,6 +409,7 @@ class Simulator {
 
   QueuePtrS<SimBatch> config_queue_;
   QueuePtrS<SimData> data_queue_;
+  std::shared_ptr<PlanePool> planes_;
   // Legacy-path SimData produced inside the current handoff, not yet handed to
   // data_queue_. SimulateOneWavelength appends here instead of enqueuing, and
   // Run() hands the lot over with one Queue::EmplaceMany — at the end of every

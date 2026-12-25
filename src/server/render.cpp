@@ -197,12 +197,12 @@ void FillZeroEnergyImage(uint8_t* buf, size_t total_pix, bool print_mode, const 
 
 // =============== Renderer ===============
 RenderConsumer::RenderConsumer(RenderConfig config, int thread_budget, ColorClassTable class_table, SunParam sun,
-                               size_t renderer_index)
+                               size_t renderer_index, std::shared_ptr<PlanePool> planes)
     : config_(std::move(config)), thread_budget_(thread_budget),
       short_pix_(static_cast<float>(std::min(config_.resolution_[0], config_.resolution_[1]))), sun_(sun),
       renderer_index_(renderer_index),
       internal_xyz_(std::make_unique<double[]>(config_.resolution_[0] * config_.resolution_[1] * 3)),
-      class_table_(std::move(class_table)),
+      planes_(std::move(planes)), class_table_(std::move(class_table)),
       lane_pixel_count_(static_cast<size_t>(config_.resolution_[0]) * static_cast<size_t>(config_.resolution_[1])) {
   // Borrow the first pair up front so the two snapshot getters never see a null
   // buffer before the first PrepareSnapshot/PostSnapshot — the pool zero-fills fresh
@@ -387,7 +387,55 @@ float RenderConsumer::CompositeAnchorScale(float participating_p99_y) const {
 }
 
 
-void RenderConsumer::ConsumeDeviceFused(const SimData& data) {
+void RenderConsumer::ConsumeOwned(SimData& data) {
+  if (data.xyz_pixel_data_.empty()) {
+    Consume(data);
+    return;
+  }
+  ConsumeDeviceFused(data,
+                     renderer_index_ < data.xyz_pixel_data_.size() ? &data.xyz_pixel_data_[renderer_index_] : nullptr);
+}
+
+void RenderConsumer::AdoptPlane(std::vector<float>&& plane, const SimData& data) {
+  const auto give_back = [planes = planes_](std::vector<float>* kept) {
+    planes->Give(std::move(*kept));
+    delete kept;
+  };
+  const std::shared_ptr<std::vector<float>> owner(new std::vector<float>(std::move(plane)), give_back);
+  sole_plane_ = std::shared_ptr<float[]>(owner, owner->data());
+  if (!data.transmission_ || renderer_index_ != 0) {
+    return;
+  }
+  for (const auto& [pixel, value] : data.transmission_->image) {
+    for (size_t j = 0; j < value.size(); ++j) {
+      const size_t element = static_cast<size_t>(pixel) * 3u + j;
+      const double sum = value[j] + static_cast<double>(sole_plane_[element]);
+      sole_plane_sums_.emplace_back(element, sum);
+      sole_plane_[element] = static_cast<float>(sum);
+    }
+  }
+  total_intensity_ += data.transmission_->landed;
+}
+
+void RenderConsumer::SettleSums() {
+  if (!sums_behind_) {
+    return;
+  }
+  sums_behind_ = false;
+  const size_t total = lane_pixel_count_ * 3u;
+  if (sole_plane_ == nullptr) {
+    std::fill_n(internal_xyz_.get(), total, 0.0);
+    return;
+  }
+  std::copy_n(sole_plane_.get(), total, internal_xyz_.get());
+  for (const auto& [element, sum] : sole_plane_sums_) {
+    internal_xyz_[element] = sum;
+  }
+  sole_plane_.reset();
+  sole_plane_sums_.clear();
+}
+
+void RenderConsumer::ConsumeDeviceFused(const SimData& data, std::vector<float>* own_plane) {
   // S1 device-fused: backend already accumulated XYZ on-device; skip
   // projection and fold the pixel buffer into internal_xyz_.
   // The batch carries ONE plane PER RENDERER (SessionSpec::renders order); this consumer's
@@ -416,12 +464,17 @@ void RenderConsumer::ConsumeDeviceFused(const SimData& data) {
     consume_count_++;
     return;
   }
-  AccumulateTransmission(data);
-  // The plane is one drain window's worth of fp32 atomics, bounded by the window; the
-  // chain that grows with the run is this fold, and it lands in a double.
-  const std::vector<float>& plane = data.xyz_pixel_data_[renderer_index_];
-  for (size_t i = 0u; i < total; ++i) {
-    internal_xyz_[i] += plane[i];
+  if (own_plane != nullptr && sums_behind_ && sole_plane_ == nullptr && internal_far_xyz_ == nullptr) {
+    AdoptPlane(std::move(*own_plane), data);
+  } else {
+    SettleSums();
+    AccumulateTransmission(data);
+    // The plane is one drain window's worth of fp32 atomics, bounded by the window; the
+    // chain that grows with the run is this fold, and it lands in a double.
+    const std::vector<float>& plane = data.xyz_pixel_data_[renderer_index_];
+    for (size_t i = 0u; i < total; ++i) {
+      internal_xyz_[i] += plane[i];
+    }
   }
   // The far side's share, as its own plane. A backend that does not deliver it leaves the share at
   // zero, which PostSnapshot reads as "all of this pixel's light is near-side" — the behaviour
@@ -517,6 +570,7 @@ void RenderConsumer::Consume(const SimData& data) {
     ConsumeDeviceFused(data);
     return;
   }
+  SettleSums();
 
   // scrum-258.1: SimData carries a single payload form — outgoing_d_/w_
   // (plus the optional per-ray outgoing_wl_ added in scrum-268.8 (DR-3)) —
@@ -874,11 +928,16 @@ void RenderConsumer::PrepareSnapshot() {
   // C-API reader) co-owns that buffer, so writing into it here is precisely the
   // tearing this task removes. The loop below writes every element, so the borrowed
   // buffer's prior contents are irrelevant.
-  snapshot_xyz_ = xyz_pool_->Acquire(total);
-  // The one narrowing on the whole path: the double running sum becomes the float
-  // the readers see, rounded once here rather than once per ray.
-  for (size_t i = 0u; i < total; ++i) {
-    snapshot_xyz_[i] = static_cast<float>(internal_xyz_[i]);
+  if (sole_plane_ != nullptr) {
+    snapshot_xyz_ = sole_plane_;  // never written again, so a reader and SettleSums can share it
+  } else {
+    SettleSums();
+    snapshot_xyz_ = xyz_pool_->Acquire(total);
+    // The one narrowing on the whole path: the double running sum becomes the float
+    // the readers see, rounded once here rather than once per ray.
+    for (size_t i = 0u; i < total; ++i) {
+      snapshot_xyz_[i] = static_cast<float>(internal_xyz_[i]);
+    }
   }
   if (internal_far_xyz_ != nullptr) {
     for (size_t i = 0u; i < total; ++i) {
@@ -1535,7 +1594,10 @@ void RenderConsumer::Reset() {
   snapshot_emitted_energy_ = 0;
   effective_pix_ = 0;
   auto buf_size = static_cast<size_t>(config_.resolution_[0]) * config_.resolution_[1] * 3;
-  std::fill_n(internal_xyz_.get(), buf_size, 0.0);
+  // The sums are cleared by the first thing that needs them (SettleSums).
+  sums_behind_ = true;
+  sole_plane_.reset();
+  sole_plane_sums_.clear();
   if (internal_far_xyz_ != nullptr) {
     std::fill_n(internal_far_xyz_.get(), buf_size, 0.0);
   }

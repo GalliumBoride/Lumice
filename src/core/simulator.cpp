@@ -205,17 +205,19 @@ uint32_t DeriveContinuationSeed(uint32_t base, uint32_t index) {
 }
 }  // namespace
 
-Simulator::Simulator(QueuePtrS<SimBatch> config_queue, QueuePtrS<SimData> data_queue, uint32_t seed)
-    : config_queue_(std::move(config_queue)), data_queue_(std::move(data_queue)), stop_(false), idle_(true),
-      seed_(seed), effective_seed_(DeriveEffectiveSeed(seed)), session_seed_(effective_seed_),
+Simulator::Simulator(QueuePtrS<SimBatch> config_queue, QueuePtrS<SimData> data_queue, uint32_t seed,
+                     std::shared_ptr<PlanePool> planes)
+    : config_queue_(std::move(config_queue)), data_queue_(std::move(data_queue)), planes_(std::move(planes)),
+      stop_(false), idle_(true), seed_(seed), effective_seed_(DeriveEffectiveSeed(seed)),
+      session_seed_(effective_seed_),
       rng_(seed != 0 ? seed :
                        static_cast<uint32_t>(std::chrono::system_clock::now().time_since_epoch().count() ^
                                              (std::hash<std::thread::id>{}(std::this_thread::get_id())))) {}
 
 Simulator::Simulator(Simulator&& other) noexcept
     : config_queue_(std::move(other.config_queue_)), data_queue_(std::move(other.data_queue_)),
-      stop_(other.stop_.load()), idle_(other.idle_.load()), seed_(other.seed_), effective_seed_(other.effective_seed_),
-      session_seed_(other.session_seed_),
+      planes_(std::move(other.planes_)), stop_(other.stop_.load()), idle_(other.idle_.load()), seed_(other.seed_),
+      effective_seed_(other.effective_seed_), session_seed_(other.session_seed_),
       continuation_index_(other.continuation_index_.load(std::memory_order_acquire)),
       all_data_observer_(other.all_data_observer_), all_data_observer_ctx_(other.all_data_observer_ctx_),
       rng_(other.rng_), logger_(std::move(other.logger_)),
@@ -1450,7 +1452,7 @@ void Simulator::ReadbackDevicePlanes(TraceBackend& backend, const std::vector<st
   std::vector<XyzImageData> xyz_out(dims.size());
   for (size_t i = 0; i < dims.size(); i++) {
     const size_t pix = static_cast<size_t>(dims[i].first) * static_cast<size_t>(dims[i].second);
-    sim_data.xyz_pixel_data_[i].resize(pix * 3u);
+    sim_data.xyz_pixel_data_[i] = planes_->Take(pix * 3u);  // the readback writes every element
     xyz_out[i].data = sim_data.xyz_pixel_data_[i].data();
     xyz_out[i].width = dims[i].first;
     xyz_out[i].height = dims[i].second;

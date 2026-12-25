@@ -34,6 +34,12 @@ class IConsume {
   virtual void Consume(const SimData& data) = 0;
 
   /**
+   * @brief Consume a batch its caller drops afterwards.
+   * @param data As for Consume(). An implementation may move out what no other consumer reads.
+   */
+  virtual void ConsumeOwned(SimData& data) { Consume(data); }
+
+  /**
    * @brief Prepare a snapshot of the current state.
    * @details Called under consumer_mutex_ to create a consistent snapshot (memcpy).
    *          Default implementation is empty (no-op), suitable for consumers that don't need snapshotting.
