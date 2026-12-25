@@ -239,9 +239,9 @@ void RenderSessionPresenter::ResetDocument(const SceneDocument* baked_document, 
   dirty = document_dirty;
 }
 
-bool RenderSessionPresenter::DeferAutoCommit(bool user_initiated, uint64_t epoch, int lifecycle, LUMICE_RayCount rays,
-                                             double now_ms, int timeout_ms) {
-  if (user_initiated || lifecycle != LUMICE_LIFECYCLE_RUNNING || rays > 0) {
+bool RenderSessionPresenter::DeferAutoCommit(bool user_initiated, uint64_t epoch, int lifecycle, double now_ms,
+                                             int timeout_ms) {
+  if (user_initiated || lifecycle != LUMICE_LIFECYCLE_RUNNING || ShowsRun(epoch)) {
     return false;
   }
   if (commit_gate.epoch != epoch || !commit_gate.since_ms) {

@@ -403,41 +403,6 @@ int main(int argc, char** argv) {
     // Sync data from background server poller (non-blocking)
     gui::SyncFromPoller();
 
-    // Live-edit: auto-commit config when parameters change during simulation.
-    // DoRun builds a LUMICE_Scene and calls LUMICE_CommitScene (no JSON string roundtrip).
-    // Throttled to at most once per kCommitIntervalMs.
-    {
-      static auto last_commit = std::chrono::steady_clock::now();
-      if (gui::g_state.dirty) {
-        auto ss = gui::g_state.sim_state;
-        // Only auto-commit while actively simulating. The old `|| kDone` clause was vestigial:
-        // any dirty edit on a kDone result reconciles to kModified the same frame, so kDone&&dirty
-        // is never observed here. Under the single-owner reconcile, keeping it would risk auto-
-        // rerunning a completed-then-edited result instead of the intended kModified + Revert UX.
-        if (ss == gui::GuiState::SimState::kSimulating) {
-          auto now = std::chrono::steady_clock::now();
-          auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_commit).count();
-          if (elapsed >= gui::kCommitIntervalMs) {
-            // task-metal-gui-commit-backpressure: dirty is cleared iff DoRun actually
-            // pushed the commit. When the gate defers (Metal first batch not yet landed),
-            // DoRun returns false; keep dirty=true so the next 70ms tick retries with
-            // g_state's latest edits. `last_commit` always advances so the check cadence
-            // is unchanged (still 70ms retry window, plan §4 Step 4).
-            //
-            // ⚠️ MIRROR: test/gui/test_gui_main.cpp (g_enable_main_loop_commit path) and
-            // test/gui/responsiveness/test_gui_perf.cpp (slider_drag scenario) copy this
-            // same throttle+accounting block. Any change here MUST be mirrored there — the
-            // gated-vs-committed distinction affects restart counting and rays accounting.
-            bool committed = gui::DoRun(/*user_initiated=*/false);
-            if (committed) {
-              gui::g_state.dirty = false;
-            }
-            last_commit = now;
-          }
-        }
-      }
-    }
-
     // Keyboard shortcuts
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S)) {
       if (io.KeyShift) {
@@ -524,6 +489,41 @@ int main(int argc, char** argv) {
     // together with the preview.
 
     glfwSwapBuffers(window);
+
+    // Live-edit: auto-commit config when parameters change during simulation.
+    // DoRun builds a LUMICE_Scene and calls LUMICE_CommitScene (no JSON string roundtrip).
+    // It runs after the swap, so the frame that shows a run's picture is on screen before the
+    // commit that replaces the run takes the main thread.
+    {
+      static auto last_commit = std::chrono::steady_clock::now();
+      if (gui::g_state.dirty) {
+        auto ss = gui::g_state.sim_state;
+        // Only auto-commit while actively simulating. The old `|| kDone` clause was vestigial:
+        // any dirty edit on a kDone result reconciles to kModified the same frame, so kDone&&dirty
+        // is never observed here. Under the single-owner reconcile, keeping it would risk auto-
+        // rerunning a completed-then-edited result instead of the intended kModified + Revert UX.
+        if (ss == gui::GuiState::SimState::kSimulating) {
+          auto now = std::chrono::steady_clock::now();
+          auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_commit).count();
+          if (elapsed >= gui::kCommitIntervalMs || gui::g_state.ShowsRun(gui::g_state.committed_epoch)) {
+            // dirty is cleared iff DoRun actually pushed the commit. When the gate defers (no picture of this run on
+            // screen yet), DoRun returns false; keep dirty=true so a later frame retries with g_state's latest edits.
+            // The interval only paces edits that have no picture to wait for; once this run's picture is on screen the
+            // next edit goes out at once.
+            //
+            // ⚠️ MIRROR: test/gui/test_gui_main.cpp (g_enable_main_loop_commit path) and
+            // test/gui/responsiveness/test_gui_perf.cpp (slider_drag scenario) copy this
+            // same throttle+accounting block. Any change here MUST be mirrored there — the
+            // gated-vs-committed distinction affects restart counting and rays accounting.
+            bool committed = gui::DoRun(/*user_initiated=*/false);
+            if (committed) {
+              gui::g_state.dirty = false;
+              last_commit = now;
+            }
+          }
+        }
+      }
+    }
 
     // Fallback frame rate limit: prevents busy-wait when VSync fails
     // (known issue on Windows+NVIDIA, GLFW #1559/#2049).

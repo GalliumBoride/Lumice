@@ -536,7 +536,7 @@ Saving while the status is `Modified` raises a separate **Save Modified Config**
 
 1. **Configure**: set up scattering layers and crystal cards in the left panel, then scene / view / display / overlay in the right panel.
 2. **Run**: click `Run` in the Top Bar. The current configuration is submitted to the simulation core and accumulation starts from zero.
-3. **Edit while running**: parameter controls remain available. Simulation-affecting edits are live-committed at most once per 70 ms; view/display edits update the current frame without discarding accumulated rays.
+3. **Edit while running**: parameter controls remain available. Simulation-affecting edits are live-committed as soon as the previous edit has a picture on screen, so a dragged slider shows every step it can; view/display edits update the current frame without discarding accumulated rays.
 4. **Monitor**: the Status Bar reports lifecycle and accumulated ray count; the Render Preview updates continuously.
 5. **Finish or Stop**: a bounded run ends at `Done`. `Stop` first shows `Stopping...` while the backend drains, then preserves the partial accumulation as `Done`.
 6. **Continue**: after a completed or stopped render, use `Continue` to add the current ray budget to the same accumulation. If simulation-affecting configuration changed, use `Run` to start over instead.

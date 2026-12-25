@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <memory>
 
 #include "support/gui/fake_engine_session.hpp"
 
@@ -489,15 +490,26 @@ TEST_F(RenderSessionPresenter, EveryDisplayEditPushesExactlyOnceWithoutRestartin
 }
 
 TEST_F(RenderSessionPresenter, AutoCommitGateUsesInjectedTimeAndRearmsForEachEpoch) {
-  EXPECT_TRUE(session.DeferAutoCommit(false, 0, LUMICE_LIFECYCLE_RUNNING, 0, 100, 500));
-  EXPECT_TRUE(session.DeferAutoCommit(false, 0, LUMICE_LIFECYCLE_RUNNING, 0, 599, 500));
-  EXPECT_FALSE(session.DeferAutoCommit(false, 0, LUMICE_LIFECYCLE_RUNNING, 0, 600, 500));
-  EXPECT_TRUE(session.DeferAutoCommit(false, 1, LUMICE_LIFECYCLE_RUNNING, 0, 601, 500));
-  EXPECT_FALSE(session.DeferAutoCommit(true, 1, LUMICE_LIFECYCLE_RUNNING, 0, 602, 500));
-  EXPECT_FALSE(session.DeferAutoCommit(false, 1, LUMICE_LIFECYCLE_RUNNING, 1, 603, 500));
-  EXPECT_FALSE(session.DeferAutoCommit(false, 1, LUMICE_LIFECYCLE_COMPLETED, 0, 604, 500));
+  EXPECT_TRUE(session.DeferAutoCommit(false, 0, LUMICE_LIFECYCLE_RUNNING, 100, 500));
+  EXPECT_TRUE(session.DeferAutoCommit(false, 0, LUMICE_LIFECYCLE_RUNNING, 599, 500));
+  EXPECT_FALSE(session.DeferAutoCommit(false, 0, LUMICE_LIFECYCLE_RUNNING, 600, 500));
+  EXPECT_TRUE(session.DeferAutoCommit(false, 1, LUMICE_LIFECYCLE_RUNNING, 601, 500));
+  EXPECT_FALSE(session.DeferAutoCommit(true, 1, LUMICE_LIFECYCLE_RUNNING, 602, 500));
+  EXPECT_FALSE(session.DeferAutoCommit(false, 1, LUMICE_LIFECYCLE_COMPLETED, 604, 500));
   session.ResetDocument(nullptr, false);
-  EXPECT_TRUE(session.DeferAutoCommit(false, 1, LUMICE_LIFECYCLE_RUNNING, 0, 10000, 500));
+  EXPECT_TRUE(session.DeferAutoCommit(false, 1, LUMICE_LIFECYCLE_RUNNING, 10000, 500));
+}
+
+// A picture of the run before does not count, and one of this run releases the gate at once.
+TEST_F(RenderSessionPresenter, AutoCommitGateWaitsForThisRunsOwnPicture) {
+  const auto payload = std::make_shared<gui::TexturePayload>();
+  payload->payload_epoch = 6;
+  session.retained.accepted = payload;
+  EXPECT_FALSE(session.ShowsRun(7));
+  EXPECT_TRUE(session.DeferAutoCommit(false, 7, LUMICE_LIFECYCLE_RUNNING, 100, 500));
+  payload->payload_epoch = 7;
+  EXPECT_TRUE(session.ShowsRun(7));
+  EXPECT_FALSE(session.DeferAutoCommit(false, 7, LUMICE_LIFECYCLE_RUNNING, 101, 500));
 }
 
 TEST_F(RenderSessionPresenter, CalibrationUsesInjectedDurationAndNoPreviewLifecycle) {

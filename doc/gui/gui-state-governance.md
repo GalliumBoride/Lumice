@@ -112,7 +112,7 @@ marker/pick/direct-point 占用），地图区写入并读取清除，帧瞬态�
 
 > `renderer.background`（画面天空色，与 `bg_show` / `bg_path` 的背景照片 overlay 不同）当前是客户端 shader 的 display-time 输入：编辑后立即进入 `PreviewParams::background_color_linear`，不 dirty、不 bump epoch、也不下发 server。它仍由 `ConfigSnapshot::renderer_background` 独立记录，因而 Revert 可以恢复；这说明“纯客户端显示字段”与“是否可被 Revert 撤销”是两个正交维度。
 
-> 关键机制：**auto-commit 只在 kSimulating 下发生**（`main.cpp` 的 live-edit block：`dirty && sim_state==kSimulating` 每 `kCommitIntervalMs` 自动 `DoRun`）。**kModified（kDone+dirty）不会自动重跑**——用户必须手点 Run。
+> 关键机制：**auto-commit 只在 kSimulating 下发生**（`main.cpp` 的 live-edit block：`dirty && sim_state==kSimulating` 时，本次运行的画面一上屏就自动 `DoRun`；还没有画面时按 `kCommitIntervalMs` 重试，由 `DeferAutoCommit` 决定是否放行）。**kModified（kDone+dirty）不会自动重跑**——用户必须手点 Run。
 
 ## 3. 历史诊断：用户操作 × 状态转换 × 显示更新
 

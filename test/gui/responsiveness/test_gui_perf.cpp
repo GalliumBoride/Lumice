@@ -279,22 +279,22 @@ void RegisterPerfTests(ImGuiTestEngine* engine) {
         if (!g_enable_main_loop_commit) {
           const auto now = std::chrono::steady_clock::now();
           const auto since_commit = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_commit).count();
-          if (since_commit >= gui::kCommitIntervalMs) {
+          if (since_commit >= gui::kCommitIntervalMs || gui::g_state.ShowsRun(gui::g_state.committed_epoch)) {
             // Read server rays BEFORE DoRun so a successful commit captures the just-ending run's
             // count. A refused commit means the previous epoch's run is still going and its
             // counter rolls into the next successful commit — no double count. `last_commit`
-            // advances either way, so the cadence check is unchanged.
+            // advances only on a real commit, as in the app.
             const auto rays_this_cycle = ReadServerRays();
             if (gui::DoRun(/*user_initiated=*/false)) {
               cumulative_rays += rays_this_cycle;
               gui::g_state.dirty = false;
               awaiting_upload = true;
               restart_count++;
+              last_commit = now;
             }
             if (g_dorun_delay_ms > 0) {
               std::this_thread::sleep_for(std::chrono::milliseconds(g_dorun_delay_ms));
             }
-            last_commit = now;
           }
         }
       }

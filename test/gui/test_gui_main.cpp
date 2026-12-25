@@ -1137,50 +1137,6 @@ int main(int argc, char** argv) {
       }
     }
 
-    // Auto-commit on main thread (matches real app's main.cpp:284-301).
-    // When enabled, DoRun() blocks the main loop just like in the real app,
-    // so VSync frame budget effects are faithfully reproduced.
-    // ⚠️ MIRROR of src/gui/main.cpp:284-301 — if that throttle/accounting block
-    // changes (dirty-clear timing, restart counting, DoRun return-value handling),
-    // MIRROR the change here. task-metal-gui-commit-backpressure §4 Step 4.
-    if (g_enable_main_loop_commit && gui::g_server) {
-      static auto last_commit = std::chrono::steady_clock::now();
-      if (gui::g_state.dirty) {
-        auto ss = gui::g_state.sim_state;
-        // Mirrors main.cpp: only auto-commit while simulating (kDone&&dirty reconciles to kModified).
-        if (ss == gui::GuiState::SimState::kSimulating) {
-          auto now = std::chrono::steady_clock::now();
-          auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_commit).count();
-          if (elapsed >= gui::kCommitIntervalMs) {
-            // task-metal-gui-commit-backpressure: only account/clear-dirty when DoRun
-            // actually pushed the commit. When the backpressure gate defers (Metal
-            // first batch not landed), DoRun returns false; a false-return path must
-            // NOT count as a restart nor accumulate stats[0].sim_ray_num (the sim
-            // never restarted, so its counter is still growing under the previous
-            // epoch — double-counting would appear as inflated cumulative rays).
-            // `last_commit` always advances so the 70ms cadence check is unchanged.
-            LUMICE_StatsResult stats{};
-            {
-              lumice::test::ScopedResultFrame frame(gui::g_server);
-              LUMICE_FrameGetStats(frame.get(), &stats);
-            }
-            unsigned long snapshot_rays = stats.sim_ray_num;
-
-            bool committed = gui::DoRun(/*user_initiated=*/false);
-            if (committed) {
-              g_main_loop_cumulative_rays += snapshot_rays;
-              g_main_loop_restart_count++;
-              gui::g_state.dirty = false;
-            }
-            if (g_dorun_delay_ms > 0) {
-              std::this_thread::sleep_for(std::chrono::milliseconds(g_dorun_delay_ms));
-            }
-            last_commit = now;
-          }
-        }
-      }
-    }
-
     if (glfwWindowShouldClose(window)) {
       if (ImGuiTestEngine_TryAbortEngine(engine)) {
         break;
@@ -1305,6 +1261,50 @@ int main(int argc, char** argv) {
       glfwMakeContextCurrent(backup);
     }
     glfwSwapBuffers(window);
+
+    // Auto-commit on main thread, after the swap (matches the live-edit block of src/gui/main.cpp).
+    // When enabled, DoRun() blocks the main loop just like in the real app,
+    // so VSync frame budget effects are faithfully reproduced.
+    // ⚠️ MIRROR of that block in src/gui/main.cpp — if its throttle/accounting
+    // changes (dirty-clear timing, restart counting, DoRun return-value handling),
+    // MIRROR the change here.
+    if (g_enable_main_loop_commit && gui::g_server) {
+      static auto last_commit = std::chrono::steady_clock::now();
+      if (gui::g_state.dirty) {
+        auto ss = gui::g_state.sim_state;
+        // Mirrors main.cpp: only auto-commit while simulating (kDone&&dirty reconciles to kModified).
+        if (ss == gui::GuiState::SimState::kSimulating) {
+          auto now = std::chrono::steady_clock::now();
+          auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_commit).count();
+          if (elapsed >= gui::kCommitIntervalMs || gui::g_state.ShowsRun(gui::g_state.committed_epoch)) {
+            // Only account/clear-dirty when DoRun actually pushed the commit. When
+            // its gate defers (no picture of this run on screen yet), DoRun returns
+            // false; a false-return path must
+            // NOT count as a restart nor accumulate stats[0].sim_ray_num (the sim
+            // never restarted, so its counter is still growing under the previous
+            // epoch — double-counting would appear as inflated cumulative rays).
+            // `last_commit` advances only on a real commit, as in the app.
+            LUMICE_StatsResult stats{};
+            {
+              lumice::test::ScopedResultFrame frame(gui::g_server);
+              LUMICE_FrameGetStats(frame.get(), &stats);
+            }
+            unsigned long snapshot_rays = stats.sim_ray_num;
+
+            bool committed = gui::DoRun(/*user_initiated=*/false);
+            if (committed) {
+              g_main_loop_cumulative_rays += snapshot_rays;
+              g_main_loop_restart_count++;
+              gui::g_state.dirty = false;
+              last_commit = now;
+            }
+            if (g_dorun_delay_ms > 0) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(g_dorun_delay_ms));
+            }
+          }
+        }
+      }
+    }
     if (g_frame_observer.after_swap)
       g_frame_observer.after_swap();
 

@@ -2670,14 +2670,12 @@ bool DoRun(bool user_initiated) {
 
   LUMICE_SimLifecycleResult lc0{};
   LUMICE_GetSimLifecycle(g_server, &lc0);
-  LUMICE_RayCount live_rays = 0;
-  LUMICE_GetSimRayCount(g_server, &live_rays);
   const double now_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  if (g_state.DeferAutoCommit(user_initiated, lc0.epoch, lc0.lifecycle, live_rays, now_ms, kQualityGateTimeoutMs)) {
+  if (g_state.DeferAutoCommit(user_initiated, lc0.epoch, lc0.lifecycle, now_ms, kQualityGateTimeoutMs)) {
     return false;
   }
-  if (!user_initiated && lc0.lifecycle == LUMICE_LIFECYCLE_RUNNING && live_rays == 0) {
+  if (!user_initiated && lc0.lifecycle == LUMICE_LIFECYCLE_RUNNING && !g_state.ShowsRun(lc0.epoch)) {
     GUI_LOG_WARNING("[GUI] DoRun: backpressure timeout — forcing commit (epoch={})", lc0.epoch);
   }
 

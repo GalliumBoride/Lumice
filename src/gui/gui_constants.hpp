@@ -78,8 +78,8 @@ constexpr float kNormScale = 0.08f;
 // Live-edit timing constants
 // Invariant: kCommitIntervalMs >= kPollIntervalMs (commit should not be faster than poll)
 constexpr int kCommitIntervalMs =
-    70;  // Min interval between auto-commits (T_commit, ms).
-         // 70ms gives Windows enough headroom: first_upload avg ~48ms + poll ~20ms needs >60ms window.
+    70;  // Min interval between auto-commits (T_commit, ms) while the current run has no picture on
+         // screen. Once it has one, the next edit is committed at once (RenderSessionPresenter::ShowsRun).
 constexpr int kPollIntervalMs = 20;  // Server poll interval (T_poll, ms). Shorter than VSync frame (16.67ms at 60fps)
                                      // to ensure each frame has fresh data available via LoadSnapshot().
 // Slow heartbeat used once the poller believes the run has reached its terminal state and has

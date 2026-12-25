@@ -91,9 +91,15 @@ struct RenderSessionPresenter {
   };
   CommitGate commit_gate;
 
-  // Injected monotonic time keeps machine-cadence backpressure deterministic in tests.
-  bool DeferAutoCommit(bool user_initiated, uint64_t epoch, int lifecycle, LUMICE_RayCount rays, double now_ms,
-                       int timeout_ms);
+  // Whether the picture on screen was made by the run of `epoch`.
+  bool ShowsRun(uint64_t epoch) const { return retained.accepted && retained.accepted->payload_epoch == epoch; }
+
+  // Whether a live edit has to wait before it may restart the run. A commit throws away whatever the
+  // run has made and not yet shown, so an edit waits until the run has put a picture on screen:
+  // waiting only for its first rays let a dragged slider restart every run between its rays and its
+  // picture, and nothing was shown until the drag stopped. `timeout_ms` bounds the wait for a run
+  // that never shows one. Injected monotonic time keeps the cadence deterministic in tests.
+  bool DeferAutoCommit(bool user_initiated, uint64_t epoch, int lifecycle, double now_ms, int timeout_ms);
 
   struct ConfigSnapshot {
     StableIdPool<CrystalId, CrystalConfig> crystals;
