@@ -45,7 +45,8 @@ Lumice 的 C API 按能力拆成六个头文件，每个能力一个；按用到
 ```c
 // lumice_api_version.h——叶子头；在使用该宏的文件里显式包含
 //（lumice_base.h 刻意不包含它，原因见下）
-#define LUMICE_API_VERSION 507        // ABI 版本，编码为 major*100 + minor（v5.07）
+#define LUMICE_API_VERSION 508        // ABI 版本，编码为 major*100 + minor（v5.08）
+// v5.08 新增 AnalyzeTraceLampOutlineControlled 及其默认值与读取器；已有符号和布局不变。
 // v5.07 新增 AnalyzeTraceGrazingBoundariesControlled；已有符号和布局不变。
 // v5.06 新增 SetRenderImageEnabled；已有符号和布局不变。
 // v5.04 追加 SceneSetExclusiveColors、SetNaturalVisible、FrameGetColorAssignment
@@ -265,6 +266,37 @@ ProfileDefaults 的选项控制上下文校验、掠射提示及相对秩判据�
 可读取面号、从 0 开始的步骤、分支、端点、q、残差和几何节点中的 param、pose、u、sky、arclength。
 走廊余量和天空雅可比为 NaN，regular 为假，不使用导数和侧探针字段。
 这些点仅供几何参考，无亮度或 TIR Profile。有限采样可能漏掉小环和相切点，需查看覆盖统计。
+
+### 灯下一条光路的轮廓（v5.08）
+
+同一条视线上的冰晶看近处的灯，方向各不相同。所以太阳下只画出一条弧的光路，在灯下会铺满一片区域。
+`AnalyzeTraceLampOutlineControlled(path, lamp, manifold, options, control, &result)` 返回这片区域可能的边线。
+`lamp` 是从眼睛指向灯的单位向量。取向流形需要自由的方位角，另外最多还有一个自由角，两者都须转满一圈：
+Plate、Parry 有一个，Column、Lowitz 以及倾角固定且自转自由的取向有两个。其他情况（包括随机取向）、
+只有一个面的光路，以及离天顶或天底不到 0.06° 的灯，都返回 `LUMICE_ERR_INVALID_VALUE`。
+`AnalyzeLampDefaults` 填写默认参数。
+
+概要用 `AnalyzeGetLampOutline` 读取，各条线用 `AnalyzeGetLampLine` 按小于 `line_count` 的序号读取。
+`kind` 取 `LUMICE_AnalyzeLampLineKind` 之一：
+
+| 种类 | 光在这里终止或折返的原因 |
+|---|---|
+| `FOLD` | 像在这里折回，形成亮边 |
+| `CORRIDOR_WALL` | 有限大的晶面不再对得上 |
+| `INTERNAL_TIR` | 在 `step` 处开始全反射；越过之后仍有光，只是变弱 |
+| `ENTRY_GRAZING`、`EXIT_GRAZING` | 光线刚好能进入或离开晶体 |
+| `CORNER` | 上述条件中有两个同时成立，与自转角无关 |
+
+`face` 在全反射和掠射线上是面号，其余为 -1。每个节点给出：看到光的方向 `sky`；冰晶到眼睛的距离 `distance`，
+以眼睛到灯的距离为单位；晶体坐标系中从冰晶指向灯的方向 `u`；以及晶体姿态 `pose`。
+这些线只取决于灯的仰角。冰晶层有高度限制或射程有限时，用位置 `distance * sky` 与限制比较，即知剩下哪些部分。
+比灯远 1000 倍以上的冰晶不计入。
+
+紧贴眼睛的冰晶所对应的线不在其中：它们就是把太阳放在灯的方向时的那些曲线，用其他查询并令 `sun = lamp` 即可得到。
+区域内部也可能出现上述几类线，那是像的一层在另一层前面终止的地方。
+
+`collapsed` 为 1 表示 1-2 这类光路：在任何灯下光都只落在曲线上。搜索是采样式的：
+`SAMPLED` 不表示已找全，`unresolved` 是中途放弃的线数，预算用完或被取消时保留已完成的线。
 
 ### 留存能力的版本记录
 

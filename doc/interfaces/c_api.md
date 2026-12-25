@@ -46,7 +46,9 @@ Link against the `lumice` static library.
 ```c
 // lumice_api_version.h — a leaf header; include it explicitly where the macro is used
 // (lumice_base.h deliberately does not include it, see below)
-#define LUMICE_API_VERSION 507        // ABI version, encoded major*100 + minor (v5.07)
+#define LUMICE_API_VERSION 508        // ABI version, encoded major*100 + minor (v5.08)
+// v5.08 adds AnalyzeTraceLampOutlineControlled, its defaults and readers; existing symbols and
+// layouts are unchanged.
 // v5.07 adds AnalyzeTraceGrazingBoundariesControlled; existing symbols and layouts are unchanged.
 // v5.06 adds SetRenderImageEnabled; existing symbols and layouts are unchanged.
 // v5.04 adds SceneSetExclusiveColors, SetNaturalVisible and FrameGetColorAssignment
@@ -376,6 +378,44 @@ pose, u, sky and arclength. Corridor margin and sky Jacobian are unavailable
 (NaN), regular is false, and derivative and side-probe fields are unused.
 These geometry samples carry no flux or TIR profile. Check coverage even
 when the status is SAMPLED. The finite search can miss subcell components.
+
+### Outline of a path under a lamp (v5.08)
+
+Crystals along one sight line see a lamp nearby in different directions. A path that draws a
+curve under the sun therefore fills an area under a lamp, and
+`AnalyzeTraceLampOutlineControlled(path, lamp, manifold, options, control, &result)` returns the
+lines that area can end on. `lamp` is the unit vector from the eye to the lamp. The manifold
+needs a free azimuth and at most one more free angle, each over its whole circle: Plate and
+Parry have one, Column, Lowitz and a fixed tilt with free spin have two. Everything else,
+including random orientation, returns `LUMICE_ERR_INVALID_VALUE`. So do paths of one face, and a
+lamp within 0.06° of the zenith or nadir. `AnalyzeLampDefaults` fills the options.
+
+Read the summary with `AnalyzeGetLampOutline` and each line with `AnalyzeGetLampLine`, for
+indices below `line_count`. `kind` is one of `LUMICE_AnalyzeLampLineKind`:
+
+| Kind | The light ends or turns there because |
+|---|---|
+| `FOLD` | its image turns back on itself, which makes a bright edge |
+| `CORRIDOR_WALL` | the finite faces no longer line up |
+| `INTERNAL_TIR` | total reflection sets in at `step`. Light goes on past it, weaker |
+| `ENTRY_GRAZING`, `EXIT_GRAZING` | the ray only just enters or leaves |
+| `CORNER` | two of these hold at once, whatever the spin |
+
+`face` is the face number for total reflection and grazing, and -1 otherwise. Each node has the direction
+`sky` in which the light is seen, the `distance` of the crystal from the eye in units of the
+lamp's own, the direction `u` from the crystal to the lamp in the crystal frame, and the crystal's
+`pose`. The lines depend on the altitude of the lamp and on nothing else about it. To find what is
+left of them for a layer of ice or a limited range, compare the place `distance * sky` with those
+limits. Crystals farther than 1000 times the lamp are left out.
+
+Lines from crystals right at the eye are not returned. They are the curves of the sun with the sun
+in the lamp's direction: trace them with the other queries and `sun = lamp`. For finite-distance
+crystals the interior of the area can hold some of these lines too, where one sheet of the image
+ends in front of another.
+
+`collapsed` is 1 for paths such as 1-2 whose light keeps to curves under any lamp. The search is
+sampled: `SAMPLED` does not say every line was found, `unresolved` counts those given up on, and a
+spent budget or a cancelled query keeps the lines finished so far.
 
 ### Retained capability version history
 

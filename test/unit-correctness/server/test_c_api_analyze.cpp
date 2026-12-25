@@ -1332,6 +1332,72 @@ TEST(AnalyzeCapi, GrazingContoursAreOptInOwnedAndCancellable) {
   EXPECT_TRUE(exit);
 }
 
+TEST(AnalyzeCapi, LampOutlineIsOwnedCancellableAndRefusesOtherLaws) {
+  EXPECT_GE(LUMICE_API_VERSION, 508);
+  auto path = MakePath({ 3, 5 });
+  const auto column = BoundaryManifold();
+  const auto lamp = Sun(10);
+  LUMICE_AnalyzeLampOptions options{};
+  EXPECT_EQ(LUMICE_AnalyzeLampDefaults(nullptr), LUMICE_ERR_NULL_ARG);
+  ASSERT_EQ(LUMICE_AnalyzeLampDefaults(&options), LUMICE_OK);
+  LUMICE_AnalyzeResult* raw = nullptr;
+  LUMICE_AnalyzeControl* control = nullptr;
+  ASSERT_EQ(LUMICE_AnalyzeControlCreate(&control), LUMICE_OK);
+  LUMICE_AnalyzeControlCancel(control);
+  const auto stopped =
+      LUMICE_AnalyzeTraceLampOutlineControlled(path.get(), lamp.data(), &column, &options, control, &raw);
+  LUMICE_AnalyzeControlDestroy(&control);
+  ASSERT_EQ(stopped, LUMICE_OK);
+  LUMICE_AnalyzeLampOutline info{};
+  ASSERT_EQ(LUMICE_AnalyzeGetLampOutline(raw, &info), LUMICE_OK);
+  EXPECT_EQ(info.status, LUMICE_ANALYZE_BOUNDARY_CANCELLED);
+  EXPECT_EQ(info.options.grid_n, options.grid_n);
+  LUMICE_AnalyzeResultDestroy(&raw);
+
+  const auto random = BoundaryManifold(0);
+  EXPECT_EQ(LUMICE_AnalyzeTraceLampOutlineControlled(path.get(), lamp.data(), &random, nullptr, nullptr, &raw),
+            LUMICE_ERR_INVALID_VALUE);
+  const double above[] = { 0, 0, 1 };
+  EXPECT_EQ(LUMICE_AnalyzeTraceLampOutlineControlled(path.get(), above, &column, nullptr, nullptr, &raw),
+            LUMICE_ERR_INVALID_VALUE);
+  EXPECT_EQ(raw, nullptr);
+
+  ASSERT_EQ(LUMICE_AnalyzeTraceLampOutlineControlled(path.get(), lamp.data(), &column, nullptr, nullptr, &raw),
+            LUMICE_OK);
+  Result result(raw);
+  path.reset();
+  ASSERT_EQ(LUMICE_AnalyzeGetLampOutline(result.get(), &info), LUMICE_OK);
+  EXPECT_EQ(info.status, LUMICE_ANALYZE_BOUNDARY_SAMPLED);
+  EXPECT_FALSE(info.collapsed);
+  bool fold = false, exit = false;
+  for (int i = 0; i < info.line_count; ++i) {
+    LUMICE_AnalyzeLampLine line{};
+    EXPECT_EQ(LUMICE_AnalyzeGetLampLine(result.get(), i, &line), LUMICE_OK);
+    fold |= line.kind == LUMICE_ANALYZE_LAMP_FOLD && line.face == -1;
+    exit |= line.kind == LUMICE_ANALYZE_LAMP_EXIT_GRAZING && line.step == 1 && line.face == 5;
+    EXPECT_GE(line.node_count, 2);
+    for (int k = 0; k < line.node_count; ++k) {
+      const auto& n = line.nodes[k];
+      // Eye, crystal and lamp close a triangle: the crystal's own way to the lamp, turned into the world.
+      double way = 0, across = 0;
+      for (int r = 0; r < 3; ++r) {
+        const double to_lamp = lamp[r] - n.distance * n.sky[r];
+        const double turned = n.pose[3 * r] * n.u[0] + n.pose[3 * r + 1] * n.u[1] + n.pose[3 * r + 2] * n.u[2];
+        way += to_lamp * to_lamp;
+        across += to_lamp * turned;
+      }
+      EXPECT_NEAR(across, std::sqrt(way), 1e-8 * (1 + n.distance));
+      EXPECT_NEAR(n.pose[8], 0, 1e-9);  // a column's axis stays level
+    }
+  }
+  EXPECT_TRUE(fold);
+  EXPECT_TRUE(exit);
+  LUMICE_AnalyzeLampLine line{};
+  EXPECT_EQ(LUMICE_AnalyzeGetLampLine(result.get(), info.line_count, &line), LUMICE_ERR_INVALID_VALUE);
+  LUMICE_AnalyzeBoundaryTrace other{};
+  EXPECT_EQ(LUMICE_AnalyzeGetBoundaryTrace(result.get(), &other), LUMICE_ERR_INVALID_VALUE);
+}
+
 TEST(AnalyzeCapi, BoundaryColumnSignedJacobianTirPhysicsAndActualRays) {
   EXPECT_GE(LUMICE_API_VERSION, 502);
   auto path = MakePath({ 3, 5, 1, 7 });

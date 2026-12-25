@@ -654,6 +654,7 @@
 // marker-relative circles and custom horizon style).
 // 506: LUMICE_SetRenderImageEnabled (additive).
 // 507: LUMICE_AnalyzeTraceGrazingBoundariesControlled, entry and exit grazing limits (additive).
-#define LUMICE_API_VERSION 507
+// 508: LUMICE_AnalyzeTraceLampOutlineControlled with its defaults and readers (additive).
+#define LUMICE_API_VERSION 508
 
 #endif  // LUMICE_API_VERSION_H_
