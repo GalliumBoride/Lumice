@@ -564,6 +564,9 @@ struct LampGroundCoordinates {
 };
 enum class LampCoordinate { kGroundDistance, kHeight, kEyeHeight, kAltitude, kEyeDistance, kLowerHeight, kUpperHeight };
 LampGroundCoordinates ReadLampGroundCoordinates(const LampConfig& lamp);
+// Whether crystals at any distance count in full. Those far away can send the light almost straight
+// back to the eye, and their sum has no limit. It shows as colored dots that more rays do not remove.
+bool LampReachIsUnlimited(const LampConfig& lamp);
 void UpdateLampAim(LampConfig& lamp);
 // Atomic finite edits; invalid/no-op input returns false. Eye moves preserve world lamp/layer positions,
 // including disabled bounds. Altitude/distance edits keep the other authoritative coordinate fixed.

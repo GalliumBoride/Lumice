@@ -202,7 +202,7 @@ GUI 也能用 **+ Layer** 搭出同一场景；下方 JSON 是便于复现的 CL
 - `light_source.type: "lamp"`、`altitude: 12`、`azimuth: 0`：灯在观察者地平线上方 12°、方位角 0°。
 - `distance: 20` 是眼睛到灯的斜距，单位米，不是水平距；`radius: 0.15` 是发光球半径，单位米，不是角直径。
 - `range: 0` 不限制晶体到眼睛的距离；`z_min: -1.6` 把晶层下界设在眼睛下方 1.6 m，省略 `z_max` 表示高度无上界。
-- `extinction: 0` 表示无衰减；省略 `beam` 表示全向发光；`spectrum: "D65"` 选用该标准光源。
+- `extinction: 0.001` 表示从灯经晶体到眼睛每走 1000 m，光强降为 1/e。它与 `range` 同为 0 时，极远处的晶体会留下彩色亮点。省略 `beam` 表示全向发光；`spectrum: "D65"` 选用该标准光源。
 - `ray_num: 500000` 是光线总预算；`max_hits: 8` 限制每条光线与面的作用次数；`ray_allocation: "adaptive"` 按方差在晶体间分配采样。
 - `render[0].id: 1` 标识输出；`lens.type: "linear"`、`fov: 90` 使用直线投影，`resolution: [1024, 768]` 图像的短边覆盖 90°。
 - `view` 指向仰角 12°、方位角 0°、roll 0°；`visible: "full"` 包含上下两个半球；`background: [0, 0, 0]` 为黑色。

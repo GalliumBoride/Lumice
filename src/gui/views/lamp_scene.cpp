@@ -246,6 +246,7 @@ void Parameters(GuiState& state) {
   scalar("lamp.z_max", ls::Object::kLayerUpper);
   scalar("lamp.range", ls::Object::kRange);
   scalar("lamp.extinction_per_km", ls::Object::kNone);
+  DrawLampReachNote(state.lamp);
   if (state.lamp.has_z_min && state.lamp.has_z_max && state.lamp.z_min > state.lamp.z_max) {
     const comp::ControlColors warning{ ImGuiCol_Text, WarningTextColor() };
     ImGui::TextWrapped("Invalid layer order: lower height exceeds upper height. Values kept; correct before Run.");
@@ -579,6 +580,20 @@ std::string LampSceneSummary(const LampConfig& l) {
   std::snprintf(text, sizeof(text), "%s\nLayer (ground): %s to %s / range %s", beam.c_str(), lower.c_str(),
                 upper.c_str(), range.c_str());
   return text;
+}
+void DrawLampReachNote(const LampConfig& lamp) {
+  if (!LampReachIsUnlimited(lamp)) {
+    return;
+  }
+  {
+    const comp::ControlColors warning{ ImGuiCol_Text, WarningTextColor() };
+    ImGui::TextWrapped("Range and extinction are both 0: distant crystals leave colored dots.");
+  }
+  comp::ItemTooltip(
+      "Crystals far away can send the light almost straight back to the eye. Without a range, extinction or a layer "
+      "bounded on both sides, that light has no finite total: each tenfold distance adds a few percent, as a few "
+      "very bright pixels of one color that more rays do not remove. Set Range, for example 100 m, or Extinction. "
+      "A new lamp starts at 1 /km.");
 }
 void RenderLampScene(GuiState& state) {
   if (!state.use_lamp || !session.open) {

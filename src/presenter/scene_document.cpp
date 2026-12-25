@@ -17,6 +17,9 @@ LampGroundCoordinates ReadLampGroundCoordinates(const LampConfig& lamp) {
            lamp.eye_height + lamp.distance * std::sin(angle), lamp.eye_height, double(lamp.eye_height) + lamp.z_min,
            double(lamp.eye_height) + lamp.z_max };
 }
+bool LampReachIsUnlimited(const LampConfig& lamp) {
+  return lamp.range == 0 && lamp.extinction_per_km == 0 && !(lamp.has_z_min && lamp.has_z_max);
+}
 void UpdateLampAim(LampConfig& lamp) {
   if (lamp.aim_at_observer) {
     lamp.beam_tilt = 90.0f - lamp.altitude;

@@ -619,7 +619,10 @@ Required: `type`, `altitude`, `azimuth`, `distance`, `radius`, `range`, `extinct
 `spectrum`. All physical numbers must be finite. `altitude` is in [-90,90] degrees;
 `distance > radius >= 0` keeps the observer outside the uniform-volume emitting ball
 (`radius = 0` is a point source, with the same total intensity). `range >= 0` is the
-observer-centered medium radius; zero means unbounded. Optional `z_min` / `z_max`
+observer-centered medium radius; zero means unbounded. With neither a range nor
+extinction, crystals far away return a light without a finite total, a few percent
+more for each tenfold distance. It shows as colored dots that more rays do not
+remove, unless both height limits are set. Optional `z_min` / `z_max`
 are independent observer-relative height limits, omitted for no limit; when both
 are present require `z_min <= z_max`. `extinction >= 0` attenuates both legs by
 `exp(-extinction * (lamp_to_crystal + crystal_to_observer))`. Lengths use one common

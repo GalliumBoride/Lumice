@@ -110,6 +110,19 @@ TEST(FieldSchema, LampGroundEditsKeepTheIndependentWorldCoordinateAndRetainedBou
   EXPECT_NEAR(ReadLampGroundCoordinates(scene.lamp).height, -6, 1e-6);
   EXPECT_EQ(ReadLampGroundCoordinates(scene.lamp).distance, 0);
 }
+TEST(FieldSchema, LampReachIsUnlimitedOnlyWhenNothingLimitsIt) {
+  LampConfig lamp;
+  EXPECT_FALSE(LampReachIsUnlimited(lamp));  // A new lamp has extinction.
+  lamp.extinction_per_km = 0;
+  lamp.has_z_min = true;
+  EXPECT_TRUE(LampReachIsUnlimited(lamp));
+  lamp.has_z_max = true;
+  EXPECT_FALSE(LampReachIsUnlimited(lamp));
+  lamp.has_z_min = false;
+  EXPECT_TRUE(LampReachIsUnlimited(lamp));
+  lamp.range = 100;
+  EXPECT_FALSE(LampReachIsUnlimited(lamp));
+}
 TEST(FieldSchema, LampPolesPointSourceInvalidAndReadOnlyRoundTrips) {
   SceneDocument scene;
   scene.use_lamp = true;

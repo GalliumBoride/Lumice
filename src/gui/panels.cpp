@@ -1015,6 +1015,7 @@ void RenderSunControls(GuiState& state) {
       const components::ControlColors secondary{ ImGuiCol_Text, components::ControlColor(ImGuiCol_TextDisabled) };
       ImGui::TextWrapped("%s", views::LampSceneSummary(state.lamp).c_str());
     }
+    views::DrawLampReachNote(state.lamp);
     if (state.lamp.has_z_min && state.lamp.has_z_max && state.lamp.z_min > state.lamp.z_max) {
       const components::ControlColors warning{ ImGuiCol_Text, WarningTextColor() };
       ImGui::TextWrapped("Invalid layer order: lower exceeds upper; correct before Run.");

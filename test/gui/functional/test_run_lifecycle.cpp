@@ -849,6 +849,37 @@ void RegisterRunLifecycleTests(ImGuiTestEngine* engine) {
     };
   }
   {
+    auto* t = IM_REGISTER_TEST(engine, "lamp_scene", "unlimited_reach_is_noted_in_both_editors");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+      ResetTestState();
+      gui::g_state.use_lamp = true;
+      ctx->Yield(2);
+      const auto* main = ctx->ItemInfo("**/lamp.radius/###scalar_input").Window;
+      IM_CHECK(main);
+      ctx->ItemClick("**/Lamp Scene (3D)...");
+      ctx->Yield(3);
+      const auto* form = ctx->ItemInfo("**/lamp.extinction_per_km/###scalar_input").Window;
+      IM_CHECK(form);
+      const auto noted = [&](const ImGuiWindow* host) {
+        return lumice::test::DrawnAscii(*host->DrawList, host->InnerRect).find("coloreddots") != std::string::npos;
+      };
+      ctx->ScrollToBottom(form->ID);
+      ctx->Yield(2);
+      IM_CHECK(!noted(main));  // A new lamp has extinction.
+      IM_CHECK(!noted(form));
+      gui::g_state.lamp.extinction_per_km = 0;
+      ctx->Yield(2);
+      ctx->ScrollToBottom(form->ID);
+      ctx->Yield(2);
+      IM_CHECK(noted(main));
+      IM_CHECK(noted(form));
+      gui::g_state.lamp.range = 100;
+      ctx->Yield(2);
+      IM_CHECK(!noted(main));
+      IM_CHECK(!noted(form));
+    };
+  }
+  {
     auto* t = IM_REGISTER_TEST(engine, "lamp_scene", "typing_a_position_keeps_every_digit");
     // Ground coordinates are stored as distance and altitude, so each keystroke reads back rounded.
     t->TestFunc = [](ImGuiTestContext* ctx) {

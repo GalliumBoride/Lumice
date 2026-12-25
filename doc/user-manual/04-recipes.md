@@ -202,7 +202,7 @@ A finite-distance lamp illuminates nearly horizontal plate crystals. Unlike the 
 - `light_source.type: "lamp"`, `altitude: 12`, `azimuth: 0`: a lamp 12° above the observer's horizon at azimuth 0°.
 - `distance: 20` is the eye-to-lamp slant distance in meters, not horizontal distance; `radius: 0.15` is the emitting sphere's radius in meters, not angular diameter.
 - `range: 0` leaves crystal-to-eye distance unlimited; `z_min: -1.6` sets the lower crystal bound 1.6 m below the eye. Omitted `z_max` leaves the upper height unbounded.
-- `extinction: 0` means no attenuation; omitted `beam` means omnidirectional emission; `spectrum: "D65"` selects that standard illuminant.
+- `extinction: 0.001` dims the light by a factor of e per 1000 m travelled from lamp to crystal to eye. With 0 here as well as in `range`, very distant crystals would leave colored dots. Omitted `beam` means omnidirectional emission; `spectrum: "D65"` selects that standard illuminant.
 - `ray_num: 500000` is the total ray budget; `max_hits: 8` caps face interactions per ray; `ray_allocation: "adaptive"` selects variance-based allocation among crystals.
 - `render[0].id: 1` identifies the output; `lens.type: "linear"`, `fov: 90` uses a rectilinear projection spanning 90° across the short edge of the `resolution: [1024, 768]` image.
 - `view` points at elevation 12°, azimuth 0°, roll 0°; `visible: "full"` includes both hemispheres; `background: [0, 0, 0]` is black.
