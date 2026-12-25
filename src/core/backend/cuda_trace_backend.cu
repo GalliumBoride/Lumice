@@ -4444,18 +4444,26 @@ void CudaTraceBackend::Impl::PrepareLampPlans(bool refresh_plans) {
   const auto cdf = spectral::WavelengthCdf(wl_pool_host_, lm_pcg::kUniformCount);
   std::copy(cdf.begin(), cdf.end(), plan->cdf);
   for (size_t ci = 0; ci < layer.size(); ++ci) {
+    lamp_directed_.push_back(0);
+    if (layer[ci].crystal_proportion_ <= 0) {
+      continue;  // Gets no roots, so its tables would be made for nothing.
+    }
     // A stochastic shape is rejected below and must not advance the shape RNG.
     RandomNumberGenerator unused{ 0u };
     const Crystal shape = MakeCrystal(unused, layer[ci].crystal_.param_);
-    const char* reason = MakeLampAperture(layer[ci].crystal_.param_, shape, layer[ci].filter_, lamp_filters_[ci],
-                                          PlanLampTransmission(ci, shape, 1, 1), plan->paths);
-    if (reason) {
-      ILOG_VERBOSE(log, "CUDA lamp ordinary tracing: {}", reason);
+    const auto [paths, reason] =
+        MakeLampAperture(layer[ci].crystal_.param_, shape, layer[ci].filter_, lamp_filters_[ci],
+                         PlanLampTransmission(ci, shape, 1, 1), layer.size());
+    size_t bytes = offsetof(CudaLampPlan, paths);
+    if (paths) {
+      ILOG_VERBOSE(log, "CUDA lamp paths={}", paths->count);
+      lamp_directed_.back() = 1;
+      const size_t tables = LampApertureBytes(*paths);
+      std::memcpy(&plan->paths, paths.get(), tables);
+      bytes += tables;
     } else {
-      ILOG_VERBOSE(log, "CUDA lamp paths={}", plan->paths.count);
+      ILOG_VERBOSE(log, "CUDA lamp ordinary tracing: {}", reason);
     }
-    lamp_directed_.push_back(reason == nullptr);
-    const size_t bytes = offsetof(CudaLampPlan, paths) + LampApertureBytes(plan->paths);
     CheckCuda(cudaMemcpy(d_lamp_plan_ + ci, plan.get(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy lamp plan");
   }
 }

@@ -55,7 +55,7 @@ struct Scene {
   CrystalParam param;
   AxisDistribution axis{};
   FilterConfig filter{};
-  std::unique_ptr<ap::Plan> plan = std::make_unique<ap::Plan>();
+  std::shared_ptr<const ap::Plan> plan;
 
   Scene(std::vector<IdType> path, uint8_t symmetry, float height = 1, bool pyramid = false)
       : crystal(MakeCrystal(height, pyramid)) {
@@ -81,11 +81,13 @@ struct Scene {
     return Crystal::CreatePyramid(28, 33, .55f, .45f, .45f, kDistances);
   }
 
-  const char* Build(uint32_t straight = 0) {
+  const char* Build(uint32_t straight = 0, size_t populations = 1) {
     TransmissionPlan integrated;
     integrated.mask = straight;
-    return MakeLampAperture(param, crystal, filter, detail::BuildDeviceFilterDesc(filter, crystal, axis), integrated,
-                            *plan);
+    const auto made = MakeLampAperture(param, crystal, filter, detail::BuildDeviceFilterDesc(filter, crystal, axis),
+                                       integrated, populations);
+    plan = made.plan;
+    return made.reason;
   }
   std::vector<std::vector<IdType>> Sequences() const {
     return LampFaceSequences(crystal, filter, detail::BuildDeviceFilterDesc(filter, crystal, axis));
@@ -385,6 +387,30 @@ TEST(LampAperture, ReusedTablesFollowCrystalAndPath) {
   EXPECT_EQ(again.plan->count, s.plan->count);
 }
 
+// A layer of many crystals comes round to each of them once per run. All of
+// their tables have to be there still, also while one crystal keeps changing.
+TEST(LampAperture, ALayerKeepsTheTablesOfAllItsCrystals) {
+  constexpr size_t kPopulations = 12;
+  std::vector<Scene> layer;
+  for (size_t i = 0; i < kPopulations; ++i) {
+    layer.emplace_back(std::vector<IdType>{ 3, 5 }, sym::kSymNone, 1 + .125f * static_cast<float>(i));
+  }
+  std::vector<std::shared_ptr<const ap::Plan>> first;
+  for (auto& s : layer) {
+    EXPECT_EQ(s.Build(0, kPopulations), nullptr);
+    first.push_back(s.plan);
+  }
+  for (int run = 1; run < 4; ++run) {
+    layer[5] = Scene({ 3, 5 }, sym::kSymNone, .5f * static_cast<float>(run));
+    int rebuilt = 0;
+    for (size_t i = 0; i < kPopulations; ++i) {
+      EXPECT_EQ(layer[i].Build(0, kPopulations), nullptr);
+      rebuilt += layer[i].plan != first[i] ? 1 : 0;
+    }
+    EXPECT_EQ(rebuilt, 1) << "run " << run;
+  }
+}
+
 TEST(LampAperture, CompoundFiltersListEachSequenceOnce) {
   Scene s({ 3, 5 }, sym::kSymNone);
   using Paths = std::vector<std::vector<IdType>>;
@@ -401,7 +427,7 @@ TEST(LampAperture, CompoundFiltersListEachSequenceOnce) {
   s.filter.param_ = ComplexFilterParam{ { { Raypath(1, { 3, 5 }) }, { heading } } };
   EXPECT_TRUE(s.Sequences().empty());
   EXPECT_NE(s.Build(), nullptr);
-  EXPECT_EQ(s.plan->count, 0u);
+  EXPECT_EQ(s.plan, nullptr);
 }
 
 TEST(LampAperture, LeavesOutTheSequencesIntegratedElsewhere) {
@@ -471,14 +497,14 @@ TEST(LampAperture, ParallelFacesOfAPyramidMatchAnIndependentTrace) {
   EXPECT_EQ(other.pyramid_mask, 0u);
 }
 
-TEST(LampAperture, UnsupportedDispatchClearsThePlan) {
+TEST(LampAperture, UnsupportedDispatchGivesNoPlan) {
   Scene s({ 3, 5 }, kPbd);
   const auto reject = [&] {
-    s.plan->count = 1;
     EXPECT_NE(s.Build(), nullptr);
-    EXPECT_EQ(s.plan->count, 0u);
+    EXPECT_EQ(s.plan, nullptr);
   };
   ASSERT_EQ(s.Build(), nullptr);
+  ASSERT_NE(s.plan, nullptr);
   s.filter.action_ = FilterConfig::kFilterOut;
   reject();
   s.filter.action_ = FilterConfig::kFilterIn;

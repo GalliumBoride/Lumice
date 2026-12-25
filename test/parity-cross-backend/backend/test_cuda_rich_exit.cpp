@@ -565,9 +565,9 @@ TEST(CudaRichExit, DirectedLampEntryAndFlux) {
   ComputeWlPool(crystal, true, IlluminantType::kA, 0, 0, size, pool);
   const auto cdf = spectral::WavelengthCdf(pool, lm_pcg::kUniformCount);
   const auto desc = detail::BuildDeviceFilterDesc(setting.filter_, crystal, setting.crystal_.axis_);
-  const auto plan = std::make_unique<aperture::Plan>();
-  ASSERT_EQ(MakeLampAperture(setting.crystal_.param_, crystal, setting.filter_, desc, TransmissionPlan{}, *plan),
-            nullptr);
+  const auto plan =
+      MakeLampAperture(setting.crystal_.param_, crystal, setting.filter_, desc, TransmissionPlan{}, 1).plan;
+  ASSERT_NE(plan, nullptr);
   double error = 0, mass = 0;
   for (uint32_t i = 0; i < kCheck; ++i) {
     const auto index = static_cast<uint32_t>(host.count) + i;

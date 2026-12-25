@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "core/def.hpp"
@@ -29,12 +30,16 @@ bool FillLampFaces(const Crystal& crystal, aperture::Face (&faces)[aperture::kMa
 std::vector<std::vector<IdType>> LampFaceSequences(const Crystal& crystal, const FilterConfig& config,
                                                    const DeviceFilterDesc& filter);
 
-// First-layer lamp dispatch only: build the entry-area plan of one crystal
+struct LampAperture {
+  std::shared_ptr<const aperture::Plan> plan;  // Null for ordinary tracing.
+  const char* reason = nullptr;                // Why, as a static text.
+};
+// First-layer lamp dispatch only: the entry-area plan of one crystal
 // population. The paths that `integrated` owns are left out unless nothing else
-// remains. Success returns nullptr; otherwise returns a static diagnostic and
-// sets the count to zero (ordinary tracing).
-const char* MakeLampAperture(const CrystalParam& param, const Crystal& crystal, const FilterConfig& config,
-                             const DeviceFilterDesc& filter, const TransmissionPlan& integrated, aperture::Plan& plan);
+// remains. The last plans are kept and shared, at least as many as the layer
+// has `populations`.
+LampAperture MakeLampAperture(const CrystalParam& param, const Crystal& crystal, const FilterConfig& config,
+                              const DeviceFilterDesc& filter, const TransmissionPlan& integrated, size_t populations);
 
 // Bytes of `plan` that hold its `count` sequences.
 size_t LampApertureBytes(const aperture::Plan& plan);

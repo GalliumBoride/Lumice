@@ -243,7 +243,7 @@ class Simulator {
     // integrated apart from the roots.
     struct LampEntryPlan {
       DeviceFilterDesc filter{};
-      std::unique_ptr<const aperture::Plan> paths;
+      std::shared_ptr<const aperture::Plan> paths;
     };
     std::shared_ptr<const SceneConfig> lamp_scene;
     std::vector<LampEntryPlan> lamp_entries;

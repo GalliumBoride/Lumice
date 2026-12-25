@@ -787,11 +787,19 @@ void Simulator::PrepareLampEntries(const SceneConfig& config, float wl, bool spl
   }
   entries.clear();
   workspace.lamp_split = split;
-  for (const auto& s : config.ms_.at(0).setting_) {
+  const auto& layer = config.ms_.at(0).setting_;
+  for (const auto& s : layer) {
+    if (stop_) {
+      entries.clear();
+      return;
+    }
+    auto& entry = entries.emplace_back();
+    if (s.crystal_proportion_ <= 0) {
+      continue;  // Gets no roots, so its tables would be made for nothing.
+    }
     // A stochastic shape is rejected below. Do not advance the worker's RNG.
     RandomNumberGenerator unused(0);
     const Crystal crystal = MakeCrystal(unused, s.crystal_.param_);
-    auto& entry = entries.emplace_back();
     entry.filter = detail::BuildDeviceFilterDesc(s.filter_, crystal, s.crystal_.axis_);
     TransmissionPlan direct;
     if (split) {
@@ -799,30 +807,33 @@ void Simulator::PrepareLampEntries(const SceneConfig& config, float wl, bool spl
       direct = PlanTransmission(config, crystal, entry.filter, pool, 1,
                                 { entries.size() - 1, 1, std::get_if<ComplexFilterParam>(&s.filter_.param_) });
     }
-    auto paths = std::make_unique<aperture::Plan>();
-    const char* reason = MakeLampAperture(s.crystal_.param_, crystal, s.filter_, entry.filter, direct, *paths);
+    auto [paths, reason] = MakeLampAperture(s.crystal_.param_, crystal, s.filter_, entry.filter, direct, layer.size());
     if (direct) {
       ILOG_VERBOSE(logger_, "CPU lamp transmission mask={}", direct.mask);
     }
     if (direct.pyramid_mask) {
       ILOG_VERBOSE(logger_, "CPU lamp pyramidal transmission mask={}", direct.pyramid_mask);
     }
-    if (reason) {
-      ILOG_VERBOSE(logger_, "CPU lamp ordinary tracing: {}", reason);
-    } else {
+    if (paths) {
       ILOG_VERBOSE(logger_, "CPU lamp paths={}", paths->count);
-      entry.paths = std::move(paths);
+    } else {
+      ILOG_VERBOSE(logger_, "CPU lamp ordinary tracing: {}", reason);
     }
+    entry.paths = std::move(paths);
   }
 }
 
 bool Simulator::UsesLampCdf(const SceneConfig& config, const SimWorkspace& workspace) {
   const auto* illuminant = std::get_if<IlluminantType>(&config.light_source_.spectrum_);
-  return illuminant &&
-         std::any_of(workspace.lamp_entries.begin(), workspace.lamp_entries.end(), [&](const auto& entry) {
-           return entry.paths || (*illuminant == IlluminantType::kD65 && entry.filter.type == kDeviceFilterTypeNone &&
-                                  entry.filter.action == FilterConfig::kFilterIn);
-         });
+  const auto& layer = config.ms_.at(0).setting_;
+  for (size_t ci = 0; illuminant && ci < workspace.lamp_entries.size(); ++ci) {
+    const auto& entry = workspace.lamp_entries[ci];
+    if (entry.paths || (layer[ci].crystal_proportion_ > 0 && *illuminant == IlluminantType::kD65 &&
+                        entry.filter.type == kDeviceFilterTypeNone && entry.filter.action == FilterConfig::kFilterIn)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathColorConfig* raypath_color,

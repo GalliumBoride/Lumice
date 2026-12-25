@@ -296,24 +296,24 @@ std::vector<std::vector<IdType>> LampFaceSequences(const Crystal& crystal, const
   return paths;
 }
 
-const char* MakeLampAperture(const CrystalParam& param, const Crystal& crystal, const FilterConfig& config,
-                             const DeviceFilterDesc& filter, const TransmissionPlan& integrated, ap::Plan& plan) {
-  plan.count = 0;
+LampAperture MakeLampAperture(const CrystalParam& param, const Crystal& crystal, const FilterConfig& config,
+                              const DeviceFilterDesc& filter, const TransmissionPlan& integrated, size_t populations) {
   if (!IsDeterministic(param)) {
-    return "requires a fixed crystal shape";
+    return { nullptr, "requires a fixed crystal shape" };
   }
   const auto paths = LampFaceSequences(crystal, config, filter);
   if (paths.empty()) {
-    return "requires a complete raypath of 2-7 hits in every clause";
+    return { nullptr, "requires a complete raypath of 2-7 hits in every clause" };
   }
+  const auto plan = std::make_shared<ap::Plan>();
   // The directions that follow a long path can move by more than their own
   // extent over the visible range.
   constexpr std::array<float, ap::kIndices> kWavelengths{ 780, 550, 380 };
   for (uint32_t k = 0; k < ap::kIndices; ++k) {
-    plan.indices[k] = crystal.GetRefractiveIndex(kWavelengths[k]);
+    plan->indices[k] = crystal.GetRefractiveIndex(kWavelengths[k]);
   }
-  if (!FillLampFaces(crystal, plan.faces, plan.half_surface)) {
-    return "unsupported crystal geometry";
+  if (!FillLampFaces(crystal, plan->faces, plan->half_surface)) {
+    return { nullptr, "unsupported crystal geometry" };
   }
   std::vector<uint32_t> words, owned;
   for (const auto& path : paths) {
@@ -329,27 +329,30 @@ const char* MakeLampAperture(const CrystalParam& param, const Crystal& crystal, 
     words = owned;
   }
   if (words.empty()) {
-    return "no face sequence on this crystal";
+    return { nullptr, "no face sequence on this crystal" };
   }
-  plan.count = static_cast<uint32_t>(words.size());
+  plan->count = static_cast<uint32_t>(words.size());
   for (size_t i = 0; i < words.size(); ++i) {
-    plan.sequences[i].word = words[i];
+    plan->sequences[i].word = words[i];
   }
-  // The tables take milliseconds and depend on the crystal and the paths alone.
-  // Keep the last few: the pool's workers and a moving lamp ask for the same.
+  // The tables take milliseconds and depend on the crystal and the paths alone,
+  // so the pool's workers and a moving lamp ask for the same ones. Room for
+  // fewer than the layer needs would drop each just before its next use.
   static std::mutex mu;
-  static std::array<std::unique_ptr<const ap::Plan>, 8> kept;
-  static size_t next = 0;
+  static std::vector<std::shared_ptr<const ap::Plan>> kept;  // least recently used first
   std::lock_guard<std::mutex> lock(mu);
-  const auto known = std::find_if(kept.begin(), kept.end(),
-                                  [&](const auto& other) { return other != nullptr && SameProblem(*other, plan); });
+  const auto known =
+      std::find_if(kept.begin(), kept.end(), [&](const auto& other) { return SameProblem(*other, *plan); });
   if (known != kept.end()) {
-    std::memcpy(&plan, known->get(), LampApertureBytes(**known));
+    std::rotate(known, known + 1, kept.end());
   } else {
-    FillTables(plan);
-    kept[next++ % kept.size()] = std::make_unique<const ap::Plan>(plan);
+    FillTables(*plan);
+    while (kept.size() >= std::max<size_t>(8, populations)) {
+      kept.erase(kept.begin());
+    }
+    kept.push_back(plan);
   }
-  return nullptr;
+  return { kept.back(), nullptr };
 }
 
 size_t LampApertureBytes(const ap::Plan& plan) {
