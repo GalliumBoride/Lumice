@@ -1298,11 +1298,12 @@ Error ServerImpl::CommitConfig(const nlohmann::json& config_json, bool* out_reus
   // condition is one line, and the carry-forward half is the part that differs.
   std::shared_ptr<RayAllocationOnline> next_ray_alloc;
   if (new_config.scene_.ray_allocation_ == SceneConfig::RayAllocationMode::kAdaptive) {
-    // A single lamp entry may use different exit estimators in a plain render.
+    // A lamp may use different exit estimators in a plain render.
     // Keep view edits warm, but isolate its moments from analysis and grouped output.
     const bool plain = new_config.renderers_.size() == 1 && class_table.LaneCount() == 0;
     const bool was_plain = config_manager_.renderers_.size() == 1 && active_class_table_.LaneCount() == 0;
-    const bool changed_estimator = HasSingleLampEntry(new_config.scene_) && (was_analysis || plain != was_plain);
+    const bool changed_estimator =
+        new_config.scene_.light_source_.lamp_.has_value() && (was_analysis || plain != was_plain);
     const bool carry = active_ray_alloc_ != nullptr && !changed_estimator &&
                        !RayAllocationInputsChanged(config_manager_.scene_, new_config.scene_);
     if (carry) {

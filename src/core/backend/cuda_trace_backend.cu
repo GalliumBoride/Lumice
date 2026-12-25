@@ -2363,11 +2363,14 @@ struct CudaTraceBackend::Impl {
   IlluminantType illuminant_{};
   std::vector<WlEntry> wl_pool_host_;
   TransmissionWindow transmission_;
-  DeviceFilterDesc first_filter_{};
+  std::vector<DeviceFilterDesc> lamp_filters_;  // Per first-layer population.
   std::vector<uint8_t> use_ordinary_cdf_;  // Per first-layer population, cached with the filter descriptors.
+  // One plan and one flag per first-layer population. The flag is off where the
+  // population is traced ordinarily.
   CudaLampPlan* d_lamp_plan_ = nullptr;
-  bool lamp_directed_ = false;
-  uint32_t lamp_integrated_ = 0;  // Transmission mask the plan was built against.
+  size_t lamp_plan_cap_ = 0;
+  std::vector<uint8_t> lamp_directed_;
+  bool lamp_split_ = false;  // SplitsLampTransmission() when the plans were built.
   bool packed_roots_ = false;  // Last dispatch only, for entry-point readback.
   WlEntry* d_wl_pool_ = nullptr;  // Capacity for any pool size across session refreshes.
 
@@ -2674,10 +2677,11 @@ struct CudaTraceBackend::Impl {
   void PrepareExitBindings(const SessionSpec& spec);
   void PrepareRenderers(const SessionSpec& spec);
   // Needs the filters and renderers of this session.
-  void PrepareLampPlan(const Crystal& crystal_for_geom, bool refresh_plan);
-  // Straight lamp light integrated apart from the traced roots. Empty where the
-  // session needs its exits one by one.
-  TransmissionPlan PlanLampTransmission(const Crystal& shape, size_t roots) const;
+  void PrepareLampPlans(bool refresh_plans);
+  // Straight lamp light may be integrated apart from the traced roots, unless
+  // the session needs its exits one by one.
+  bool SplitsLampTransmission() const;
+  TransmissionPlan PlanLampTransmission(size_t ci, const Crystal& shape, size_t roots, double correction) const;
   void EnsureSubmissionResources();
   void EnsureSessionBuffers(size_t n);
   void EnsureFilterBuffers(const SessionSpec& spec);
@@ -2833,7 +2837,8 @@ void CudaTraceBackend::Impl::ReleaseRetainedResources() {
 
   cudaFree(d_lamp_plan_);
   d_lamp_plan_ = nullptr;
-  lamp_directed_ = false;
+  lamp_plan_cap_ = 0;
+  lamp_directed_.clear();
   packed_roots_ = false;
   cudaFree(d_filter_desc_);
   d_filter_desc_ = nullptr;
@@ -3946,7 +3951,7 @@ void CudaTraceBackend::Impl::EnsureFilterBuffers(const SessionSpec& spec) {
   }
 
   // Upload descriptors.
-  first_filter_ = descs.front();
+  lamp_filters_.assign(descs.begin(), descs.begin() + spec.scene->ms_.front().setting_.size());
   // A filtered fallback still uses the uniform draw, even when another
   // population in this dispatch uses the CDF. Discrete pools replicate one wavelength.
   use_ordinary_cdf_.clear();
@@ -4391,46 +4396,57 @@ void CudaTraceBackend::Impl::PrepareRandomStreams(const SessionSpec& spec) {
   }
 }
 
-TransmissionPlan CudaTraceBackend::Impl::PlanLampTransmission(const Crystal& shape, size_t roots) const {
-  if (!scene_->light_source_.lamp_ || capture_ray_mask_ || planes_.size() != 1 || has_color_groups_ ||
-      class_count_ != 0 || class_table_.program_.enabled) {
-    return {};
-  }
-  const auto& filter = scene_->ms_.front().setting_.front().filter_;
-  return PlanTransmission(*scene_, shape, first_filter_, wl_pool_host_, roots,
-                          std::get_if<ComplexFilterParam>(&filter.param_));
+bool CudaTraceBackend::Impl::SplitsLampTransmission() const {
+  return scene_->light_source_.lamp_ && !capture_ray_mask_ && planes_.size() == 1 && !has_color_groups_ &&
+         class_count_ == 0 && !class_table_.program_.enabled;
 }
 
-void CudaTraceBackend::Impl::PrepareLampPlan(const Crystal& crystal_for_geom, bool refresh_plan) {
-  const uint32_t integrated = PlanLampTransmission(crystal_for_geom, 1).mask;
-  if (!refresh_plan && integrated == lamp_integrated_) {
+TransmissionPlan CudaTraceBackend::Impl::PlanLampTransmission(size_t ci, const Crystal& shape, size_t roots,
+                                                              double correction) const {
+  if (!SplitsLampTransmission()) {
+    return {};
+  }
+  const auto& filter = scene_->ms_.front().setting_[ci].filter_;
+  return PlanTransmission(*scene_, shape, lamp_filters_[ci], wl_pool_host_, roots,
+                          { ci, correction, std::get_if<ComplexFilterParam>(&filter.param_) });
+}
+
+void CudaTraceBackend::Impl::PrepareLampPlans(bool refresh_plans) {
+  const bool split = SplitsLampTransmission();
+  if (!refresh_plans && split == lamp_split_) {
     return;
   }
-  lamp_integrated_ = integrated;
-  lamp_directed_ = false;
+  lamp_split_ = split;
+  lamp_directed_.clear();
   if (!scene_->light_source_.lamp_) {
     return;
   }
   Logger& log = logger != nullptr ? *logger : GetGlobalLogger();
   const auto& layer = scene_->ms_.front().setting_;
-  const auto plan = std::make_unique<CudaLampPlan>();
-  const char* reason = MakeLampAperture(layer.front().crystal_.param_, crystal_for_geom, layer.front().filter_,
-                                        first_filter_, layer.size(), integrated, plan->paths);
-  if (reason) {
-    ILOG_VERBOSE(log, "CUDA lamp ordinary tracing: {}", reason);
-  } else {
-    lamp_directed_ = true;
-    ILOG_VERBOSE(log, "CUDA lamp paths={}", plan->paths.count);
+  if (lamp_plan_cap_ < layer.size()) {
+    cudaFree(d_lamp_plan_);
+    d_lamp_plan_ = nullptr;
+    lamp_plan_cap_ = 0;
+    CheckCuda(cudaMalloc(&d_lamp_plan_, layer.size() * sizeof(CudaLampPlan)), "cudaMalloc lamp plan");
+    lamp_plan_cap_ = layer.size();
   }
-  const auto& ordinary = use_ordinary_cdf_;
-  if (lamp_directed_ || std::find(ordinary.begin(), ordinary.end(), 1) != ordinary.end()) {
-    const auto cdf = spectral::WavelengthCdf(wl_pool_host_, lm_pcg::kUniformCount);
-    std::copy(cdf.begin(), cdf.end(), plan->cdf);
-    if (!d_lamp_plan_) {
-      CheckCuda(cudaMalloc(&d_lamp_plan_, sizeof(CudaLampPlan)), "cudaMalloc lamp plan");
+  const auto plan = std::make_unique<CudaLampPlan>();
+  const auto cdf = spectral::WavelengthCdf(wl_pool_host_, lm_pcg::kUniformCount);
+  std::copy(cdf.begin(), cdf.end(), plan->cdf);
+  for (size_t ci = 0; ci < layer.size(); ++ci) {
+    // A stochastic shape is rejected below and must not advance the shape RNG.
+    RandomNumberGenerator unused{ 0u };
+    const Crystal shape = MakeCrystal(unused, layer[ci].crystal_.param_);
+    const char* reason = MakeLampAperture(layer[ci].crystal_.param_, shape, layer[ci].filter_, lamp_filters_[ci],
+                                          PlanLampTransmission(ci, shape, 1, 1).mask, plan->paths);
+    if (reason) {
+      ILOG_VERBOSE(log, "CUDA lamp ordinary tracing: {}", reason);
+    } else {
+      ILOG_VERBOSE(log, "CUDA lamp paths={}", plan->paths.count);
     }
+    lamp_directed_.push_back(reason == nullptr);
     const size_t bytes = offsetof(CudaLampPlan, paths) + LampApertureBytes(plan->paths);
-    CheckCuda(cudaMemcpy(d_lamp_plan_, plan.get(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy lamp plan");
+    CheckCuda(cudaMemcpy(d_lamp_plan_ + ci, plan.get(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy lamp plan");
   }
 }
 
@@ -4534,7 +4550,7 @@ void CudaTraceBackend::BeginSession(const SessionSpec& spec) {
     impl_->PrepareRandomStreams(spec);
     impl_->PrepareExitBindings(spec);
     impl_->PrepareRenderers(spec);
-    impl_->PrepareLampPlan(crystal_for_geom, refresh_plan);
+    impl_->PrepareLampPlans(refresh_plan);
     impl_->EnsureSubmissionResources();
 
     impl_->in_session_ = true;
@@ -4773,7 +4789,7 @@ void CudaTraceBackend::Impl::PrepareRootInput(const LayerExecution& layer, const
         // shape carrier output. `d_root_pool_shape_` is the sibling
         // of `d_root_wl_idx_` — lives across per-ci dispatches so
         // the next transit/trace can read it in the [0, cin) window.
-        crystal.ci_pool_shape_table, d_root_pool_shape_, use_cdf ? d_lamp_plan_ : nullptr, gp, cin, gen_probe_arg,
+        crystal.ci_pool_shape_table, d_root_pool_shape_, use_cdf ? d_lamp_plan_ + crystal.ci : nullptr, gp, cin, gen_probe_arg,
         static_cast<uint32_t>(probe_ci_start_ + crystal.probe_win_off), d_lat_attempts_,
         static_cast<uint32_t>(lat_attempts_ci_start_ + crystal.probe_win_off));
     CheckLayerCuda(cudaGetLastError(), "gen_root_kernel launch");
@@ -4982,8 +4998,12 @@ TransmissionPlan CudaTraceBackend::Impl::LaunchCrystalTrace(const LayerExecution
                 "trace_single_ms_kernel's tally epilogue assumes a warp is 32 consecutive tids");
   packed_roots_ = crystal.directed;
   if (layer.lamp && layer.first_ms) {
-    const auto& shape = crystal.ci_crystal_fb ? *crystal.ci_crystal_fb : pool_crystals_.front();
-    transmission = PlanLampTransmission(shape, crystal.ci_n);
+    // A pooled entry with a fixed shape owns one slot.
+    const auto& shape = crystal.ci_crystal_fb ?
+                            *crystal.ci_crystal_fb :
+                            pool_crystals_[ci_pool_slot_base_[layer_ci_base_[ms_layer_idx_] + crystal.ci]];
+    transmission =
+        PlanLampTransmission(crystal.ci, shape, crystal.ci_n, layer.deal.allocation.corrections[crystal.ci]);
     divergent_params.transmission_mask = transmission.mask;
     if (divergent_params.transmission_mask) {
       Logger& log = logger != nullptr ? *logger : GetGlobalLogger();
@@ -4993,8 +5013,7 @@ TransmissionPlan CudaTraceBackend::Impl::LaunchCrystalTrace(const LayerExecution
   const bool single_exit =
       layer.lamp && layer.first_ms && !crystal.directed && !capture_ray_mask_ && planes_.size() == 1 &&
       !color_params.has_color_groups && !color_params.color_class_count && !color_params.assignment.enabled &&
-      first_filter_.type == kDeviceFilterTypeNone &&
-      SupportsSingleExit(*scene_, divergent_params.beam.enabled,
+      SupportsSingleExit(*scene_, crystal.ci, divergent_params.beam.enabled,
                          divergent::SelectSampler(divergent_params.lamp, divergent_params.support));
   if (single_exit) {
     Logger& log = logger != nullptr ? *logger : GetGlobalLogger();
@@ -5047,10 +5066,10 @@ TransmissionPlan CudaTraceBackend::Impl::LaunchCrystalTrace(const LayerExecution
 
 void CudaTraceBackend::Impl::AccumulateLayerTransmission(LayerExecution& layer, const TransmissionPlan& transmission) {
   const auto& view = planes_[0].desc;
-  assert(!layer.deal.allocation.adaptive || (ray_alloc_tally_.size() == 1 && ray_alloc_tally_[0].size() == 1));
+  assert(!layer.deal.allocation.adaptive || ray_alloc_tally_.at(0).size() > transmission.entry);
   const auto samples =
       transmission_.Accumulate(*scene_, transmission, wl_pool_host_, gen_seed_, view.proj, view.far_off != kNoFarPlane,
-                               layer.deal.allocation.adaptive ? &ray_alloc_tally_[0][0] : nullptr);
+                               layer.deal.allocation.adaptive ? &ray_alloc_tally_[0][transmission.entry] : nullptr);
   layer.stats.exit_count += samples.count;
   layer.stats.exit_w_sum += static_cast<float>(samples.weight);
   orientation_count_this_batch_ += transmission.TotalAttempts();
@@ -5271,7 +5290,8 @@ LayerHandlePtr CudaTraceBackend::TraceLayer(const RootRaySource& roots) {
     crystal.ci_n = ci_n;
     crystal.ci_start = ci_start;
     crystal.probe_win_off = probe_win_off;
-    crystal.directed = layer.first_ms && impl_->ms_layer_idx_ == 0 && impl_->lamp_directed_;
+    crystal.directed = layer.first_ms && impl_->ms_layer_idx_ == 0 &&
+                       !impl_->lamp_directed_.empty() && impl_->lamp_directed_[ci];
     impl_->BindCrystalGeometry(crystal);
     impl_->PrepareRootInput(layer, crystal);
     if (!layer.first_ms) {

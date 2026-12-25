@@ -13,13 +13,13 @@ namespace lumice {
 
 // Limit the variance trade to the tested pose family. The caller also
 // excludes capture and grouped outputs.
-inline bool SupportsSingleExit(const SceneConfig& scene, bool beam_enabled, divergent::Sampler sampler) {
+inline bool SupportsSingleExit(const SceneConfig& scene, size_t entry, bool beam_enabled, divergent::Sampler sampler) {
   const auto* spectrum = std::get_if<IlluminantType>(&scene.light_source_.spectrum_);
-  if (!spectrum || *spectrum != IlluminantType::kD65 || !HasSingleLampEntry(scene) || scene.max_hits_ > 8 ||
+  if (!spectrum || *spectrum != IlluminantType::kD65 || !scene.light_source_.lamp_ || scene.max_hits_ > 8 ||
       beam_enabled || sampler != divergent::Sampler::kPose) {
     return false;
   }
-  const auto& setting = scene.ms_.front().setting_.front();
+  const auto& setting = scene.ms_.at(0).setting_.at(entry);
   const auto* filter = std::get_if<SimpleFilterParam>(&setting.filter_.param_);
   if (!filter || !std::holds_alternative<NoneFilterParam>(*filter) ||
       setting.filter_.action_ != FilterConfig::kFilterIn) {
@@ -32,14 +32,20 @@ inline bool SupportsSingleExit(const SceneConfig& scene, bool beam_enabled, dive
          axis.latitude_dist.type == DistributionType::kGaussian && axis.latitude_dist.Std() > 0;
 }
 
+// For a backend that integrates the transmission of a sole entry only.
+inline bool SupportsSingleExit(const SceneConfig& scene, bool beam_enabled, divergent::Sampler sampler) {
+  return HasSingleLampEntry(scene) && SupportsSingleExit(scene, 0, beam_enabled, sampler);
+}
+
 // CPU placement is expensive enough to trade exit coverage for more roots per
 // second only for horizontal columns. Independent transmission additionally
 // validates the realized regular prism and medium before the caller enables it.
-inline bool SupportsCpuSingleExit(const SceneConfig& scene, bool beam_enabled, divergent::Sampler sampler) {
-  if (!SupportsSingleExit(scene, beam_enabled, sampler)) {
+inline bool SupportsCpuSingleExit(const SceneConfig& scene, size_t entry, bool beam_enabled,
+                                  divergent::Sampler sampler) {
+  if (!SupportsSingleExit(scene, entry, beam_enabled, sampler)) {
     return false;
   }
-  const auto& crystal = scene.ms_.front().setting_.front().crystal_;
+  const auto& crystal = scene.ms_.front().setting_[entry].crystal_;
   const auto& tilt = crystal.axis_.latitude_dist;
   const float height = std::abs(std::get<PrismCrystalParam>(crystal.param_).h_.Value());
   return crystal.axis_.azimuth_dist.spread == 360 && crystal.axis_.roll_dist.spread == 360 && tilt.center == 0 &&

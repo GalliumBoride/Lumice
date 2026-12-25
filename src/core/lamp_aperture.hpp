@@ -23,14 +23,13 @@ struct FilterConfig;
 std::vector<std::vector<IdType>> LampFaceSequences(const Crystal& crystal, const FilterConfig& config,
                                                    const DeviceFilterDesc& filter);
 
-// First-layer lamp dispatch only: build the entry-area plan of the one crystal
-// population in the scene. `integrated` has the LampExitBit of every path that
+// First-layer lamp dispatch only: build the entry-area plan of one crystal
+// population. `integrated` has the LampExitBit of every path that
 // another estimator owns; those sequences are left out unless nothing else
 // remains. Success returns nullptr; otherwise returns a static diagnostic and
 // sets the count to zero (ordinary tracing).
 const char* MakeLampAperture(const CrystalParam& param, const Crystal& crystal, const FilterConfig& config,
-                             const DeviceFilterDesc& filter, size_t populations, uint32_t integrated,
-                             aperture::Plan& plan);
+                             const DeviceFilterDesc& filter, uint32_t integrated, aperture::Plan& plan);
 
 // Bytes of `plan` that hold its `count` sequences.
 size_t LampApertureBytes(const aperture::Plan& plan);

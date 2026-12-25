@@ -335,11 +335,20 @@ TEST(DivergentSimulator, OrdinaryProposalLeavesOtherScenesUniform) {
   auto sun = scene;
   sun.light_source_.lamp_.reset();
   check_uniform(sun);
+  // One wavelength serves the batch, so an unfiltered entry decides for all.
+  // Layers that a lamp never reaches do not count.
+  auto check_aimed = [aimed = RunLamp(scene).batches.at(0).curr_wl_](const lumice::SceneConfig& config) {
+    EXPECT_EQ(RunLamp(config).batches.at(0).curr_wl_, aimed);
+  };
   auto layers = scene;
   layers.ms_.push_back(scene.ms_.front());
-  check_uniform(layers);
+  check_aimed(layers);
   auto mixture = scene;
   mixture.ms_[0].setting_.push_back(scene.ms_[0].setting_.front());
+  check_aimed(mixture);
+  mixture.ms_[0].setting_[0].filter_.action_ = lumice::FilterConfig::kFilterOut;
+  check_aimed(mixture);
+  mixture.ms_[0].setting_[1].filter_.action_ = lumice::FilterConfig::kFilterOut;
   check_uniform(mixture);
   auto& filter = scene.ms_[0].setting_[0].filter_;
   filter.action_ = lumice::FilterConfig::kFilterOut;
@@ -663,7 +672,8 @@ TEST(DivergentSimulator, CpuSingleExitPositivelyIdentifiesHorizontalColumnDomain
   const auto eligible = [](const auto& cfg) {
     const auto params =
         lumice::MakeDeviceDivergentParams(*cfg.light_source_.lamp_, cfg.ms_[0].setting_[0].crystal_.axis_, {});
-    return lumice::SupportsCpuSingleExit(cfg, params.beam.enabled, dv::SelectSampler(params.lamp, params.support));
+    return HasSingleLampEntry(cfg) &&
+           lumice::SupportsCpuSingleExit(cfg, 0, params.beam.enabled, dv::SelectSampler(params.lamp, params.support));
   };
   EXPECT_TRUE(eligible(scene));
   crystal.axis_.latitude_dist.center = 90;
@@ -776,12 +786,13 @@ TEST(DivergentSimulator, PreparedPhysicalFactsMatchParentEligibility) {
     }
     const auto kind = dv::SelectSampler(params.lamp, params.support);
     EXPECT_EQ(SupportsSingleExit(scene, params.beam.enabled, kind), ParentSupportsSingleExit(scene, params));
-    EXPECT_EQ(SupportsCpuSingleExit(scene, params.beam.enabled, kind), ParentSupportsCpuSingleExit(scene, params));
+    EXPECT_EQ(HasSingleLampEntry(scene) && SupportsCpuSingleExit(scene, 0, params.beam.enabled, kind),
+              ParentSupportsCpuSingleExit(scene, params));
     if (kind != dv::Sampler::kUnsupported) {
       const DivergentEventSampler sampler(lamp, axis);
       EXPECT_EQ(sampler.Kind(), kind);
       EXPECT_EQ(sampler.HasBeam(), params.beam.enabled != 0);
-      EXPECT_EQ(SupportsCpuSingleExit(scene, sampler.HasBeam(), sampler.Kind()),
+      EXPECT_EQ(HasSingleLampEntry(scene) && SupportsCpuSingleExit(scene, 0, sampler.HasBeam(), sampler.Kind()),
                 ParentSupportsCpuSingleExit(scene, params));
     } else {
       EXPECT_THROW((DivergentEventSampler{ lamp, axis }), std::invalid_argument);

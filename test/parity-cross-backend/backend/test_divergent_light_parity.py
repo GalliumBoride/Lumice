@@ -227,8 +227,47 @@ def test_single_entry_adaptive_lamp_tally(backend, tmp_path):
     np.testing.assert_allclose(list(map(float, moments.groups())), [weight, weight**2], rtol=5.1e-4)
 
     entries.append(dict(entries[0], proportion=0))
-    protected = _run(doc, tmp_path / "two.json", backend, 1847)
-    assert not any("lamp transmission mask=" in line for line in protected.log_lines)
+    padded = _run(doc, tmp_path / "two.json", backend, 1847)
+    if backend == "metal":
+        assert not any("lamp transmission mask=" in line for line in padded.log_lines)
+    else:
+        np.testing.assert_array_equal(padded.flt_buf, result.flt_buf)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("backend", [b for b in _BACKENDS if b != "metal"])
+@pytest.mark.parametrize("allocation", ["proportional", "adaptive"])
+@pytest.mark.parametrize("filtered", [False, True])
+def test_mixed_crystals_add_up(backend, allocation, filtered, tmp_path):
+    """A mixture shines as its crystals do one by one, straight light through parallel faces included."""
+    doc = lamp_scene("plate", ray_num=262147)
+    doc["scene"].update(max_hits=8, ray_allocation=allocation)
+    doc["scene"]["light_source"].update(altitude=12, spectrum="D65")
+    column = copy.deepcopy(doc["crystal"][0])
+    column.update(id=2, shape=dict(height=1.5))
+    column["axis"]["zenith"].update(mean=90, std=1)
+    doc["crystal"].append(column)
+    entries = [dict(crystal=1, proportion=30), dict(crystal=2, proportion=70)]
+    doc["filter"] = []
+    if filtered:
+        doc["filter"] = [dict(id=1, type="raypath", raypath=[3, 6], symmetry="PBD", action="filter_in"),
+                         dict(id=2, type="raypath", raypath=[3, 5], symmetry="PBD", action="filter_in")]
+        for i, entry in enumerate(entries):
+            entry["filter"] = i + 1
+
+    def flux(chosen):
+        doc["scene"]["scattering"][0]["entries"] = chosen
+        runs = [_run(doc, tmp_path / "mixture.json", backend, seed) for seed in _SEEDS]
+        values = np.array([r.flt_buf[:, :, 1].sum(dtype=float) / r.emitted_energy for r in runs])
+        return values.mean(), values.var(ddof=1) / len(values), runs[0].log_lines
+
+    whole, var, log = flux(entries)
+    parts = [flux([entry]) for entry in entries]
+    expected = .3 * parts[0][0] + .7 * parts[1][0]
+    error = np.sqrt(var + .09 * parts[0][1] + .49 * parts[1][1])
+    assert any("lamp transmission mask=" in line for line in log)
+    assert any("lamp paths=" in line for line in log) == filtered
+    assert abs(whole - expected) <= 5 * error + .005 * expected, (whole, expected, error)
 
 
 @pytest.mark.slow

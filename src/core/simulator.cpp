@@ -586,7 +586,7 @@ void Simulator::Run() {
 
         if (workspace.lamp_scene != batch.scene_) {
           workspace.lamp_scene = batch.scene_;
-          workspace.lamp_plan.reset();
+          workspace.lamp_entries.clear();
         }
 
         // Online ray allocation (scene.ray_allocation = adaptive): ONE snapshot per
@@ -778,6 +778,49 @@ void Simulator::Run() {
 }
 
 
+void Simulator::PrepareLampEntries(const SceneConfig& config, float wl, bool split, SimWorkspace& workspace) {
+  auto& entries = workspace.lamp_entries;
+  if (!entries.empty() && workspace.lamp_split == split) {
+    return;
+  }
+  entries.clear();
+  workspace.lamp_split = split;
+  for (const auto& s : config.ms_.at(0).setting_) {
+    // A stochastic shape is rejected below. Do not advance the worker's RNG.
+    RandomNumberGenerator unused(0);
+    const Crystal crystal = MakeCrystal(unused, s.crystal_.param_);
+    auto& entry = entries.emplace_back();
+    entry.filter = detail::BuildDeviceFilterDesc(s.filter_, crystal, s.crystal_.axis_);
+    uint32_t mask = 0;
+    if (split) {
+      const std::vector<WlEntry> pool{ { crystal.GetRefractiveIndex(wl), 1, 0, 0, 0 } };
+      mask = PlanTransmission(config, crystal, entry.filter, pool, 1,
+                              { entries.size() - 1, 1, std::get_if<ComplexFilterParam>(&s.filter_.param_) })
+                 .mask;
+    }
+    auto paths = std::make_unique<aperture::Plan>();
+    const char* reason = MakeLampAperture(s.crystal_.param_, crystal, s.filter_, entry.filter, mask, *paths);
+    if (mask) {
+      ILOG_VERBOSE(logger_, "CPU lamp transmission mask={}", mask);
+    }
+    if (reason) {
+      ILOG_VERBOSE(logger_, "CPU lamp ordinary tracing: {}", reason);
+    } else {
+      ILOG_VERBOSE(logger_, "CPU lamp paths={}", paths->count);
+      entry.paths = std::move(paths);
+    }
+  }
+}
+
+bool Simulator::UsesLampCdf(const SceneConfig& config, const SimWorkspace& workspace) {
+  const auto* illuminant = std::get_if<IlluminantType>(&config.light_source_.spectrum_);
+  return illuminant &&
+         std::any_of(workspace.lamp_entries.begin(), workspace.lamp_entries.end(), [&](const auto& entry) {
+           return entry.paths || (*illuminant == IlluminantType::kD65 && entry.filter.type == kDeviceFilterTypeNone &&
+                                  entry.filter.action == FilterConfig::kFilterIn);
+         });
+}
+
 void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathColorConfig* raypath_color,
                                       WlParam wl_param, float emitted_weight, size_t ray_num,
                                       CrystalCache& crystal_cache, SimWorkspace& workspace, uint64_t generation,
@@ -886,6 +929,28 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
 
     // NOTE: ray_num will change between scatterings.
     ResetHitLoopBuffers(buffer_data, ray_num, chain_ids_on);
+
+    // Straight light may leave the traced roots where nothing downstream
+    // tells one exit from another.
+    const bool split = renders.size() == 1 && !chain_ids_on && (!alloc.adaptive || !color_cfg.exclusive_) &&
+                       color_cfg.classes_.empty();
+    if (divergent_mode) {
+      PrepareLampEntries(config, wl_param.wl_, split, workspace);
+      if (illuminant_unit && UsesLampCdf(config, workspace)) {
+        // Only SPD and XYZ enter the proposal. Neither crystal optics nor
+        // the sampled wavelength are cached across physics batches.
+        const auto type = std::get<IlluminantType>(config.light_source_.spectrum_);
+        if (workspace.lamp_illuminant != type) {
+          std::vector<WlEntry> pool;
+          ComputeWlPool(Crystal::CreatePrism(1), true, type, 0, 0, ResolveWlPoolSize(logger_), pool);
+          // Fixed-point breakpoints exactly representable in float.
+          workspace.lamp_cdf = spectral::WavelengthCdf(pool, 1u << 24);
+          workspace.lamp_illuminant = type;
+        }
+        const auto sample = spectral::SampleContinuousWavelength(workspace.lamp_cdf, *illuminant_unit);
+        wl_param = { sample.wavelength, GetIlluminantSpd(type, sample.wavelength) * sample.correction };
+      }
+    }
 
     size_t init_ray_offset = 0;
     for (size_t ci = 0; ci < ms_crystal_cnt && !stop_; ci++) {
@@ -1007,58 +1072,10 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
           chain_ctx = &chain_ctx_storage;
         }
         if (divergent_mode && cn == 0) {
-          const auto* simple = std::get_if<SimpleFilterParam>(&s.filter_.param_);
-          const auto desc = detail::BuildDeviceFilterDesc(s.filter_, curr_crystal, s.crystal_.axis_);
-          const bool split = renders.size() == 1 && !chain_ids_on && (!alloc.adaptive || !color_cfg.exclusive_) &&
-                             color_cfg.classes_.empty();
-          const auto plan_transmission = [&](const std::vector<WlEntry>& pool) {
-            return split ? PlanTransmission(config, curr_crystal, desc, pool, crystal_ray_num[ci],
-                                            std::get_if<ComplexFilterParam>(&s.filter_.param_)) :
-                           TransmissionPlan{};
-          };
-          if (!workspace.lamp_plan || workspace.lamp_plan_split != split) {
-            // One plan serves the whole spectrum and every batch of the scene.
-            workspace.lamp_plan = std::make_unique<aperture::Plan>();
-            workspace.lamp_plan_split = split;
-            const auto owned = plan_transmission({ { curr_crystal.GetRefractiveIndex(wl_param.wl_), 1, 0, 0, 0 } });
-            const char* reason = MakeLampAperture(s.crystal_.param_, curr_crystal, s.filter_, desc, ms_crystal_cnt,
-                                                  owned.mask, *workspace.lamp_plan);
-            if (reason) {
-              ILOG_VERBOSE(logger_, "CPU lamp ordinary tracing: {}", reason);
-            } else {
-              ILOG_VERBOSE(logger_, "CPU lamp paths={}", workspace.lamp_plan->count);
-            }
-          }
-          if (workspace.lamp_plan->count) {
-            lamp_plan = workspace.lamp_plan.get();
-          }
-          // A lamp traces only layer zero, but even dormant layers put the
-          // configured scene outside the single-population D65 optimization.
-          const bool ordinary_d65 = simple && std::holds_alternative<NoneFilterParam>(*simple) &&
-                                    s.filter_.action_ == FilterConfig::kFilterIn && config.ms_.size() == 1 &&
-                                    ms_crystal_cnt == 1 && illuminant_unit &&
-                                    std::get<IlluminantType>(config.light_source_.spectrum_) == IlluminantType::kD65;
-          if (illuminant_unit && (lamp_plan || ordinary_d65)) {
-            // Only SPD and XYZ enter the proposal. Neither crystal optics nor
-            // the sampled wavelength are cached across physics batches.
-            const auto type = std::get<IlluminantType>(config.light_source_.spectrum_);
-            if (workspace.lamp_illuminant != type) {
-              std::vector<WlEntry> pool;
-              ComputeWlPool(curr_crystal, true, type, 0, 0, ResolveWlPoolSize(logger_), pool);
-              // Fixed-point breakpoints exactly representable in float.
-              workspace.lamp_cdf = spectral::WavelengthCdf(pool, 1u << 24);
-              workspace.lamp_illuminant = type;
-            }
-            const auto sample = spectral::SampleContinuousWavelength(workspace.lamp_cdf, *illuminant_unit);
-            wl_param = { sample.wavelength, GetIlluminantSpd(type, sample.wavelength) * sample.correction };
-          }
-          if (ordinary_d65) {
-            // Residual selection excludes grouped output in both allocation modes;
-            // independent transmission retains its existing compatibility rules below.
-            single = SupportsCpuSingleExit(config, divergent_sampler->HasBeam(), divergent_sampler->Kind()) &&
-                     renders.size() == 1 && !chain_ids_on && !color_cfg.exclusive_ && color_cfg.classes_.empty() &&
-                     color_gate_table.entries_.empty();
-          }
+          const auto& planned = workspace.lamp_entries.at(ci);
+          lamp_plan = planned.paths.get();
+          single = split && illuminant_unit && !color_cfg.exclusive_ && color_gate_table.entries_.empty() &&
+                   SupportsCpuSingleExit(config, ci, divergent_sampler->HasBeam(), divergent_sampler->Kind());
           if (lamp_plan && !workspace.lamp_root) {
             // Draw once from the Run's worker RNG. Even workers initialized
             // on the same clock tick have distinct session seeds.
@@ -1067,17 +1084,18 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
           }
           const std::vector<WlEntry> pool{ { curr_crystal.GetRefractiveIndex(wl_param.wl_), wl_param.weight_, 0, 0,
                                              0 } };
-          const auto direct = plan_transmission(pool);
+          const auto direct =
+              split ? PlanTransmission(config, curr_crystal, planned.filter, pool, crystal_ray_num[ci],
+                                       { ci, corrections[ci], std::get_if<ComplexFilterParam>(&s.filter_.param_) }) :
+                      TransmissionPlan{};
           transmission_mask = direct.mask;
           if (transmission_mask) {
-            if (!workspace.transmission_stream) {
-              ILOG_VERBOSE(logger_, "CPU lamp transmission mask={}", transmission_mask);
-            }
             stochastic_orientation_sample_count += direct.TotalAttempts();
             // Keep the integral out of the per-ray float payload. Even a
             // whole physics batch can weigh less than half a float ulp at zero.
-            transmission =
+            const auto samples =
                 SampleTransmission(config, direct, pool, session_seed_, workspace.transmission_stream, tally_entry);
+            transmission.insert(transmission.end(), samples.begin(), samples.end());
           }
         }
         const float refractive_index = curr_crystal.GetRefractiveIndex(wl_param.wl_);

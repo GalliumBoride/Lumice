@@ -273,6 +273,50 @@ TEST(LampTransmission, AdaptiveSingleEntryCountsActualSamplesAndOnlyDealtRoots) 
   EXPECT_TRUE(RayAllocationInputsChanged(scene, changed));
 }
 
+TEST(LampTransmission, EachEntryKeepsItsShapeAndCorrection) {
+  Scene s({ 3, 6 });
+  s.prism.h_ = { DistributionType::kNoRandom, 1, 0 };
+  SceneConfig scene{};
+  scene.max_hits_ = 4;
+  scene.light_source_.lamp_.emplace().distance_ = 20;
+  scene.light_source_.lamp_->altitude_ = 12;
+  auto& layer = scene.ms_.emplace_back();
+  for (float center : { 0.f, 90.f }) {
+    auto& setting = layer.setting_.emplace_back();
+    setting.crystal_proportion_ = 1;
+    setting.crystal_.param_ = s.prism;
+    setting.crystal_.axis_ = s.axis;
+    setting.crystal_.axis_.latitude_dist = { DistributionType::kGaussian, center, 1 };
+  }
+  // A caller that knows one entry only must not take the first of several.
+  EXPECT_EQ(PlanTransmission(scene, s.crystal, s.Descriptor(), s.pool, 512).mask, 0u);
+
+  const auto draw = [&](const SceneConfig& config, const LampEntry& entry, RayAllocationEntryTally& tally) {
+    std::optional<RandomNumberGenerator> stream;
+    const auto plan = PlanTransmission(config, s.crystal, s.Descriptor(), s.pool, 512, entry);
+    EXPECT_EQ(plan.mask, 252u);
+    return SampleTransmission(config, plan, s.pool, 42, stream, &tally);
+  };
+  for (size_t i = 0; i < 2; ++i) {
+    auto alone = scene;
+    alone.ms_[0].setting_ = { layer.setting_[i] };
+    RayAllocationEntryTally single{}, tally{};
+    const auto expected = draw(alone, {}, single);
+    const auto samples = draw(scene, { i, .25 }, tally);
+    if (samples.empty() || samples.size() != expected.size()) {
+      ADD_FAILURE() << "entry " << i << " drew " << samples.size() << " of " << expected.size() << " samples";
+      continue;
+    }
+    for (size_t j = 0; j < samples.size(); ++j) {
+      EXPECT_EQ(samples[j].weight, .25 * expected[j].weight);
+      EXPECT_EQ(samples[j].z, expected[j].z);
+    }
+    // The allocation compares entries by what a root is worth uncorrected.
+    EXPECT_EQ(tally.sum_w, single.sum_w);
+    EXPECT_EQ(tally.sum_w2, single.sum_w2);
+  }
+}
+
 TEST(LampTransmission, OnlyDirectedIncidenceRequiresModerateHeight) {
   Scene s({ 3, 6 });
   s.axis.latitude_dist = { DistributionType::kNoRandom, 0, 0 };

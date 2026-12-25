@@ -16,6 +16,7 @@
 #include "core/backend/trace_backend.hpp"
 #include "core/chain_id_table.hpp"
 #include "core/crystal.hpp"
+#include "core/device_filter_desc.hpp"
 #include "core/geo3d.hpp"
 #include "core/math.hpp"
 #include "core/shared/ray_allocation_shared.hpp"
@@ -233,15 +234,24 @@ class Simulator {
     uint64_t lamp_root = 0;
     std::optional<RandomNumberGenerator> transmission_stream;
     uint32_t lamp_seed = 0;
-    // Entry-area plan of `lamp_scene`, null until its first batch. No sequences
-    // in it means ordinary tracing. It depends on whether straight light is
+    // The crystal entries of `lamp_scene`, empty until its first batch. No
+    // paths means ordinary tracing. They depend on whether straight light is
     // integrated apart from the roots.
+    struct LampEntryPlan {
+      DeviceFilterDesc filter{};
+      std::unique_ptr<const aperture::Plan> paths;
+    };
     std::shared_ptr<const SceneConfig> lamp_scene;
-    std::unique_ptr<aperture::Plan> lamp_plan;
-    bool lamp_plan_split = false;
+    std::vector<LampEntryPlan> lamp_entries;
+    bool lamp_split = false;
     std::optional<IlluminantType> lamp_illuminant;
     std::vector<uint32_t> lamp_cdf;
   };
+  // Fill `lamp_entries` on the first batch of a scene, and again when `split`
+  // changes. `wl` is any wavelength of the scene.
+  void PrepareLampEntries(const SceneConfig& config, float wl, bool split, SimWorkspace& workspace);
+  // Whether the batch draws its wavelength from the brightness of the spectrum.
+  static bool UsesLampCdf(const SceneConfig& config, const SimWorkspace& workspace);
   // `emitted_weight` is the per-ray spectral weight to CHARGE THE NORMALIZATION
   // DENOMINATOR with, deliberately separate from `wl_param.weight_`, which is the
   // weight the rays are physically traced at. The two differ for an illuminant

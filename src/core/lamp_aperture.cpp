@@ -278,11 +278,8 @@ std::vector<std::vector<IdType>> LampFaceSequences(const Crystal& crystal, const
 }
 
 const char* MakeLampAperture(const CrystalParam& param, const Crystal& crystal, const FilterConfig& config,
-                             const DeviceFilterDesc& filter, size_t populations, uint32_t integrated, ap::Plan& plan) {
+                             const DeviceFilterDesc& filter, uint32_t integrated, ap::Plan& plan) {
   plan.count = 0;
-  if (populations != 1) {
-    return "requires one generated population";
-  }
   if (!IsDeterministic(param)) {
     return "requires a fixed crystal shape";
   }
@@ -320,15 +317,18 @@ const char* MakeLampAperture(const CrystalParam& param, const Crystal& crystal, 
     plan.sequences[i].word = words[i];
   }
   // The tables take milliseconds and depend on the crystal and the paths alone.
-  // Keep the last ones: the pool's workers and a moving lamp ask for the same.
+  // Keep the last few: the pool's workers and a moving lamp ask for the same.
   static std::mutex mu;
-  static std::unique_ptr<const ap::Plan> last;
+  static std::array<std::unique_ptr<const ap::Plan>, 8> kept;
+  static size_t next = 0;
   std::lock_guard<std::mutex> lock(mu);
-  if (last == nullptr || !SameProblem(*last, plan)) {
-    FillTables(plan);
-    last = std::make_unique<const ap::Plan>(plan);
+  const auto known = std::find_if(kept.begin(), kept.end(),
+                                  [&](const auto& other) { return other != nullptr && SameProblem(*other, plan); });
+  if (known != kept.end()) {
+    std::memcpy(&plan, known->get(), LampApertureBytes(**known));
   } else {
-    std::memcpy(&plan, last.get(), LampApertureBytes(*last));
+    FillTables(plan);
+    kept[next++ % kept.size()] = std::make_unique<const ap::Plan>(plan);
   }
   return nullptr;
 }

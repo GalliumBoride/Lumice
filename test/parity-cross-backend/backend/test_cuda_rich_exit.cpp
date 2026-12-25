@@ -303,12 +303,13 @@ TEST(CudaRichExit, OrdinaryLampSingleExitGuards) {
   auto sun = scene;
   sun.light_source_.lamp_.reset();
   check(sun, false);
+  // The lamp never reaches a second layer, and each entry decides for itself.
   auto layered = scene;
   layered.ms_.push_back(scene.ms_[0]);
-  check(layered, false);
+  check(layered, true);
   auto mixed = scene;
   mixed.ms_[0].setting_.push_back(scene.ms_[0].setting_[0]);
-  check(mixed, false);
+  check(mixed, true);
   auto grouped = scene;
   auto colors = std::make_shared<RaypathColorConfig>();
   ColorClassConfig cls;
@@ -449,6 +450,8 @@ TEST(CudaRichExit, OrdinaryLampWavelengthMassAndRootWeight) {
   auto reversed = mixed;
   auto& swapped = reversed.ms_[0].setting_;
   std::swap(swapped.front().filter_, swapped.back().filter_);
+  // Without a raypath to aim at, this entry keeps ordinary roots.
+  swapped.back().filter_.param_ = SimpleFilterParam{ EntryExitFilterParam{ 1, 3 } };
   check(reversed, false);
 }
 
@@ -550,7 +553,7 @@ TEST(CudaRichExit, DirectedLampEntryAndFlux) {
   const auto cdf = spectral::WavelengthCdf(pool, lm_pcg::kUniformCount);
   const auto desc = detail::BuildDeviceFilterDesc(setting.filter_, crystal, setting.crystal_.axis_);
   const auto plan = std::make_unique<aperture::Plan>();
-  ASSERT_EQ(MakeLampAperture(setting.crystal_.param_, crystal, setting.filter_, desc, 1, 0, *plan), nullptr);
+  ASSERT_EQ(MakeLampAperture(setting.crystal_.param_, crystal, setting.filter_, desc, 0, *plan), nullptr);
   double error = 0, mass = 0;
   for (uint32_t i = 0; i < kCheck; ++i) {
     const auto index = static_cast<uint32_t>(host.count) + i;

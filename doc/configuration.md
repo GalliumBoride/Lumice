@@ -669,10 +669,13 @@ This adds no direct view of the bare source.
 
 Both `adaptive` (the GUI default) and `proportional` support straight
 transmission, the equal-height paths and exit sampling described below.
-Use exactly one layer with one positive entry. Even a second entry with
-zero proportion disables these paths. The sole entry receives every root
-and its weight correction is one. This setting controls allocation across
-entries, independently of how incident directions are sampled.
+On the CPU and CUDA they apply to each crystal entry of the first layer by
+itself, so every crystal of a mixture keeps its straight light and one
+unsuitable entry does not affect the others. Later layers are never reached
+by a lamp and do not matter. Metal still needs exactly one layer with one
+positive entry, and even a second entry with zero proportion disables these
+paths there. This setting controls allocation across entries, independently
+of how incident directions are sampled.
 
 Adaptive logs count roots dealt and tally each actual placement or
 independent integral sample before projection, including those outside the
@@ -681,7 +684,7 @@ selection correction. It can differ from the all-exit sum. Neither
 extra placements nor integration attempts add roots. A camera edit can
 reuse the tally. Changing entries or proportions starts a new tally.
 
-Use one layer and one fixed regular hexagonal prism with six unit face
+The entry must be a fixed regular hexagonal prism with six unit face
 distances and no synchronized scalars. Any finite nonzero absolute height
 that produces eight faces qualifies. All sampled refractive indices must
 lie strictly between 1.2 and 1.4. Use free azimuth and roll, fixed,
@@ -744,8 +747,9 @@ leave more grain, especially in dark areas. Increase the ray count to spend
 the saved time on quality. Relative exposure can shift slightly as more sky
 tiles receive light. Bright spikes near the lamp can still dominate total flux.
 
-This applies to a single configured layer, one unfiltered fixed prism, one
-renderer, at most eight hits and no beam. The pose
+This applies to each entry that is an unfiltered fixed prism, with one
+renderer, at most eight hits and no beam. Metal needs that entry to be the
+only one. The pose
 sampler must be active with free azimuth and roll and nonzero `gauss` zenith
 spread. A nonzero `gauss_legacy` spread keeps all exits. Other cases, including path filters, colour groups, capture and analysis, retain their previous sampling. Each positive exit left after any
 separate two-face integration competes with score `weight^(3/4)`. Each replacement
@@ -767,8 +771,8 @@ Directions follow a table of the transmitted entry area, built once per
 scene for the red, middle and blue ends of the spectrum. Every direction
 keeps a nonzero probability, and the weight divides by the one actually used.
 
-This applies when the first layer has one population with a fixed crystal
-shape, prism or pyramid, and the filter includes a complete raypath of 2–7
+This applies to each entry of the first layer that has a fixed crystal
+shape, prism or pyramid, and a filter with a complete raypath of 2–7
 hits. The path may start on any face. In a compound filter every
 alternative needs such a raypath, and further conditions joined to it are
 allowed. Together the alternatives may list at most 96 distinct sequences
@@ -781,8 +785,8 @@ Metal narrows the incident direction and the entry point using the unfolded
 side faces instead. It requires a regular hexagonal prism (six unit face
 distances, no synchronized scalars, absolute height 0.05–5 in units of
 circumdiameter), one inclusive raypath starting on a side face, and
-refractive indices strictly between 1.2 and 1.4. It uses the number of basal
-reflections before each side crossing to predict a height interval, and
+refractive indices strictly between 1.2 and 1.4, on the only entry of the
+first layer. It uses the number of basal reflections before each side crossing to predict a height interval, and
 retains a 1/32 chance of drawing from the full height.
 
 The CPU uses the actual wavelength of each physics batch. For a standard

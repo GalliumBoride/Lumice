@@ -77,9 +77,9 @@ struct Scene {
     return Crystal::CreatePyramid(28, 33, .55f, .45f, .45f, kDistances);
   }
 
-  const char* Build(uint32_t integrated = 0, size_t populations = 1) {
-    return MakeLampAperture(param, crystal, filter, detail::BuildDeviceFilterDesc(filter, crystal, axis), populations,
-                            integrated, *plan);
+  const char* Build(uint32_t integrated = 0) {
+    return MakeLampAperture(param, crystal, filter, detail::BuildDeviceFilterDesc(filter, crystal, axis), integrated,
+                            *plan);
   }
   std::vector<std::vector<IdType>> Sequences() const {
     return LampFaceSequences(crystal, filter, detail::BuildDeviceFilterDesc(filter, crystal, axis));
@@ -383,13 +383,12 @@ TEST(LampAperture, LeavesOutTheSequencesIntegratedElsewhere) {
 
 TEST(LampAperture, UnsupportedDispatchClearsThePlan) {
   Scene s({ 3, 5 }, kPbd);
-  const auto reject = [&](size_t populations = 1) {
+  const auto reject = [&] {
     s.plan->count = 1;
-    EXPECT_NE(s.Build(0, populations), nullptr);
+    EXPECT_NE(s.Build(), nullptr);
     EXPECT_EQ(s.plan->count, 0u);
   };
   ASSERT_EQ(s.Build(), nullptr);
-  reject(2);
   s.filter.action_ = FilterConfig::kFilterOut;
   reject();
   s.filter.action_ = FilterConfig::kFilterIn;

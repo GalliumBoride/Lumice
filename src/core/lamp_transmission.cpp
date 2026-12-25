@@ -171,11 +171,17 @@ bool HasSingleLampEntry(const SceneConfig& scene) {
 }
 
 TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
-                                  const std::vector<WlEntry>& pool, size_t roots, const ComplexFilterParam* compound) {
-  if (!roots || scene.max_hits_ == 0 || !HasSingleLampEntry(scene))
+                                  const std::vector<WlEntry>& pool, size_t roots) {
+  return HasSingleLampEntry(scene) ? PlanTransmission(scene, crystal, filter, pool, roots, LampEntry{}) :
+                                     TransmissionPlan{};
+}
+
+TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
+                                  const std::vector<WlEntry>& pool, size_t roots, const LampEntry& entry) {
+  if (!roots || scene.max_hits_ == 0 || !scene.light_source_.lamp_)
     return {};
   const auto& light = *scene.light_source_.lamp_;
-  const auto& cfg = scene.ms_[0].setting_[0].crystal_;
+  const auto& cfg = scene.ms_.at(0).setting_.at(entry.index).crystal_;
   const auto& axis = cfg.axis_;
   const auto latitude = axis.latitude_dist.type;
   if (latitude != DistributionType::kNoRandom && latitude != DistributionType::kGaussian &&
@@ -195,7 +201,7 @@ TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& cryst
       axis.roll_dist.spread == 360) {
     eligible |= scene.max_hits_ >= 3 ? 0xffff00u : 0x300u;
   }
-  const auto mask = TransmissionMask(crystal, filter, eligible, compound);
+  const auto mask = TransmissionMask(crystal, filter, eligible, entry.compound);
   if (!mask)
     return {};
   // Use more samples when this is the entire requested signal. The
@@ -203,7 +209,7 @@ TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& cryst
   const bool whole = filter.type == kDeviceFilterTypeRaypath && filter.action == FilterConfig::kFilterIn;
   const size_t straight = mask & 255u ? 1 + (roots - 1) / (whole ? 8 : 512) : 0;
   const size_t equator = mask >> 8 ? 1 + (roots - 1) / (whole ? 8 : 128) : 0;
-  return { mask, height, roots, straight, equator };
+  return { mask, height, roots, straight, equator, entry.index, entry.correction };
 }
 
 std::vector<TransmissionSample> SampleTransmission(const SceneConfig& scene, const TransmissionPlan& plan,
@@ -214,7 +220,7 @@ std::vector<TransmissionSample> SampleTransmission(const SceneConfig& scene, con
   if (!plan.mask)
     return samples;
   const auto& light = *scene.light_source_.lamp_;
-  const auto& axis = scene.ms_[0].setting_[0].crystal_.axis_;
+  const auto& axis = scene.ms_[0].setting_[plan.entry].crystal_.axis_;
   if (!stream)
     stream.emplace(seed ^ 0xa1c74835u);
   auto& rng = *stream;
@@ -229,13 +235,14 @@ std::vector<TransmissionSample> SampleTransmission(const SceneConfig& scene, con
   const auto medium = MakeDivergentMedium(light);
   samples.reserve(plan.TotalAttempts());
   // Count each submitted weight once, before any camera or anchor projection.
-  // Only the partition counts roots. The sole entry's correction is exactly one.
-  auto submit = [&](const TransmissionSample& sample) {
-    samples.push_back(sample);
+  // Only the partition counts roots. The tally leaves the correction out.
+  auto submit = [&](TransmissionSample sample) {
     if (tally) {
       tally->sum_w += sample.weight;
       tally->sum_w2 += sample.weight * sample.weight;
     }
+    sample.weight *= plan.correction;
+    samples.push_back(sample);
   };
   if (plan.equator_attempts) {
     const auto fractions = prism_transmission::Fractions(plan.mask);

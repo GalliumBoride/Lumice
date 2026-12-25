@@ -32,18 +32,31 @@ bool HasSingleLampEntry(const SceneConfig& scene);
 uint32_t TransmissionMask(const Crystal& crystal, const DeviceFilterDesc& filter, uint32_t eligible = 255u,
                           const ComplexFilterParam* compound = nullptr);
 
+// One crystal entry of the only layer that a lamp traces: its place in that
+// layer, the correction its roots are born with, and the config behind a
+// Complex descriptor.
+struct LampEntry {
+  size_t index = 0;
+  double correction = 1;
+  const ComplexFilterParam* compound = nullptr;
+};
+
 struct TransmissionPlan {
   uint32_t mask = 0;
   float height = 0;
   size_t roots = 0;
   size_t attempts = 0;
   size_t equator_attempts = 0;
+  size_t entry = 0;
+  double correction = 1;
   size_t TotalAttempts() const { return attempts + equator_attempts; }
 };
 
 TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
-                                  const std::vector<WlEntry>& pool, size_t roots,
-                                  const ComplexFilterParam* compound = nullptr);
+                                  const std::vector<WlEntry>& pool, size_t roots, const LampEntry& entry);
+// The same for a scene with one entry, and nothing for any other scene.
+TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
+                                  const std::vector<WlEntry>& pool, size_t roots);
 
 struct TransmissionSample {
   float x, y, z;
@@ -84,6 +97,7 @@ struct TransmissionPlanes {
 
 class TransmissionWindow {
  public:
+  // `tally` belongs to the entry of the plan.
   TransmissionStats Accumulate(const SceneConfig& scene, const TransmissionPlan& plan, const std::vector<WlEntry>& pool,
                                uint32_t seed, const lm_proj::ProjParams& view, bool far_shadow,
                                RayAllocationEntryTally* tally = nullptr);
