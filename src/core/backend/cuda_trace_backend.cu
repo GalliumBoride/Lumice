@@ -3435,7 +3435,20 @@ void CudaTraceBackend::Impl::EnsureSessionBuffers(size_t n) {
   // the fast path too — TraceLayer's host-side copies write at most `n`
   // elements, and an oversized pinned buffer left over from a bigger prior
   // batch is inert for the unused tail.
-  if (buffers_allocated_ && n <= n_roots_) {
+  //
+  // Only a layer that has a successor writes continuations, so a session of one
+  // layer (every lamp session is one) needs room for its roots and nothing
+  // else. The interface starts a session per edit, which is why the pools it
+  // would never touch must not be requested. A later session on this object
+  // that does need them, or the host-roots staging, fails the test below.
+  const size_t max_hits = scene_ != nullptr ? scene_->max_hits_ : kMaxHits;
+  const size_t cont_cap0 = n_ms_layers_ > 1u ? ComputeContCap(n, max_hits) : 1u;
+  // The per-ci transit of a continuation layer writes its roots here too, up to
+  // one per continuation. EnsureContCapacity grows both per continuation layer.
+  const size_t buf_cap = std::max<size_t>(n, cont_cap0);
+  const bool host_roots = disable_device_gen_ && scene_ != nullptr && !scene_->light_source_.lamp_.has_value();
+  if (buffers_allocated_ && n <= n_roots_ && buf_cap <= root_cap_ && cont_cap0 <= cont_cap_[0] &&
+      cont_cap0 <= cont_cap_[1] && (!host_roots || pinned_dirs_ != nullptr)) {
     return;
   }
   // Guard against UAF: if a prior kernel is still writing to d_exit_, freeing
@@ -3477,16 +3490,9 @@ void CudaTraceBackend::Impl::EnsureSessionBuffers(size_t n) {
   cudaFreeHost(pinned_exit_);     pinned_exit_ = nullptr;
   cudaFreeHost(pinned_cont_count_); pinned_cont_count_ = nullptr;
 
-  size_t max_hits = scene_ != nullptr ? scene_->max_hits_ : kMaxHits;
   exit_cap_ = kCudaDeadExitCap;  // d_exit_ is dead (device-fused XYZ); see kCudaDeadExitCap
-  const size_t cont_cap0 = ComputeContCap(n, max_hits);
   cont_cap_[0] = cont_cap0;
   cont_cap_[1] = cont_cap0;
-
-  // Root / rotation / continuation buffers MUST be sized to cont_cap, not n:
-  // the per-ci transit writes up to n roots and the trace fan-out fills cont up
-  // to ComputeContCap. EnsureContCapacity grows these per continuation layer.
-  size_t buf_cap = std::max<size_t>(n, cont_cap0);
   root_cap_ = buf_cap;
 
   // Check every CUDA allocation. On failure Reset() tears down all buffers
@@ -3526,13 +3532,16 @@ void CudaTraceBackend::Impl::EnsureSessionBuffers(size_t n) {
     ck(cudaMalloc(&d_cont_count_[s],  sizeof(uint32_t)),                    "cudaMalloc d_cont_count");
   }
 
-  ck(cudaHostAlloc(&pinned_dirs_,     3 * n * sizeof(float),               cudaHostAllocDefault), "cudaHostAlloc pinned_dirs");
-  ck(cudaHostAlloc(&pinned_pos_,      3 * n * sizeof(float),               cudaHostAllocDefault), "cudaHostAlloc pinned_pos");
-  ck(cudaHostAlloc(&pinned_ws_,       n * sizeof(float),                   cudaHostAllocDefault), "cudaHostAlloc pinned_ws");
-  ck(cudaHostAlloc(&pinned_from_poly_, n * sizeof(uint32_t),               cudaHostAllocDefault), "cudaHostAlloc pinned_from_poly");
-  ck(cudaHostAlloc(&pinned_root_wl_idx_, n * sizeof(uint32_t),             cudaHostAllocDefault), "cudaHostAlloc pinned_root_wl_idx");
-  ck(cudaHostAlloc(&pinned_rot_c2w_,  9 * n * sizeof(float),               cudaHostAllocDefault), "cudaHostAlloc pinned_rot_c2w");
-  ck(cudaHostAlloc(&pinned_root_pool_shape_, n * sizeof(uint2),           cudaHostAllocDefault), "cudaHostAlloc pinned_root_pool_shape");
+  // Staging of the host-roots fallback; device-generated roots never pass through it.
+  if (host_roots) {
+    ck(cudaHostAlloc(&pinned_dirs_,     3 * n * sizeof(float),               cudaHostAllocDefault), "cudaHostAlloc pinned_dirs");
+    ck(cudaHostAlloc(&pinned_pos_,      3 * n * sizeof(float),               cudaHostAllocDefault), "cudaHostAlloc pinned_pos");
+    ck(cudaHostAlloc(&pinned_ws_,       n * sizeof(float),                   cudaHostAllocDefault), "cudaHostAlloc pinned_ws");
+    ck(cudaHostAlloc(&pinned_from_poly_, n * sizeof(uint32_t),               cudaHostAllocDefault), "cudaHostAlloc pinned_from_poly");
+    ck(cudaHostAlloc(&pinned_root_wl_idx_, n * sizeof(uint32_t),             cudaHostAllocDefault), "cudaHostAlloc pinned_root_wl_idx");
+    ck(cudaHostAlloc(&pinned_rot_c2w_,  9 * n * sizeof(float),               cudaHostAllocDefault), "cudaHostAlloc pinned_rot_c2w");
+    ck(cudaHostAlloc(&pinned_root_pool_shape_, n * sizeof(uint2),           cudaHostAllocDefault), "cudaHostAlloc pinned_root_pool_shape");
+  }
   ck(cudaHostAlloc(&pinned_exit_,     exit_cap_ * sizeof(ExitRayRecord),   cudaHostAllocDefault), "cudaHostAlloc pinned_exit");
   ck(cudaHostAlloc(&pinned_cont_count_, sizeof(uint32_t),                  cudaHostAllocDefault), "cudaHostAlloc pinned_cont_count");
 
