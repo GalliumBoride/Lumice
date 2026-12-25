@@ -265,6 +265,58 @@ def test_parallel_face_transmission(backend, tmp_path):
     assert not dark.flt_buf.any() and dark.anchor_l99_sky == 0
 
 
+def _path_filter(*paths, action="filter_in"):
+    """One raypath, or the OR of several, all with the plate's PD symmetry."""
+    parts = [dict(id=i + 1, type="raypath", raypath=path, symmetry="PD", action="filter_in")
+             for i, path in enumerate(paths)]
+    if len(parts) == 1:
+        parts[0]["action"] = action
+        return parts
+    return parts + [dict(id=len(parts) + 1, type="complex", composition=[p["id"] for p in parts],
+                         symmetry="PD", action=action)]
+
+
+def _filtered_flux(doc, tmp_path, backend, filters):
+    doc = copy.deepcopy(doc)
+    doc["filter"] = filters
+    entry = doc["scene"]["scattering"][0]["entries"][0]
+    entry.pop("filter", None)
+    if filters:
+        entry["filter"] = filters[-1]["id"]
+    runs = [_run(doc, tmp_path / "filtered.json", backend, seed) for seed in _SEEDS]
+    flux = np.array([r.flt_buf[:, :, 1].sum(dtype=float) for r in runs])
+    return flux.mean(), flux.var(ddof=1) / len(flux), runs
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_compound_path_filter_adds_its_clauses(backend, tmp_path):
+    """3-6 leaves through parallel faces and 3-5-1-8 begins as 3-5. None may be lost or counted twice."""
+    doc = _horizontal_plate(65536)
+    paths = [[3, 6], [3, 5], [3, 5, 1, 8]]
+    whole, whole_var, runs = _filtered_flux(doc, tmp_path, backend, _path_filter(*paths))
+    assert any("lamp transmission mask=252" in line for line in runs[0].log_lines)
+    parts = [_filtered_flux(doc, tmp_path, backend, _path_filter(path)) for path in paths]
+    total = sum(part[0] for part in parts)
+    error = np.sqrt(whole_var + sum(part[1] for part in parts))
+    assert min(part[0] for part in parts) > 0
+    assert abs(whole - total) <= 5 * error + .005 * total, (whole, [part[0] for part in parts], error)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_path_filter_and_its_exclusion_share_the_sky(backend, tmp_path):
+    """Excluding 3-6 moves its straight light out of the picture and nothing else."""
+    doc = _horizontal_plate(262147)
+    whole, whole_var, _ = _filtered_flux(doc, tmp_path, backend, [])
+    only, only_var, _ = _filtered_flux(doc, tmp_path, backend, _path_filter([3, 6]))
+    rest, rest_var, runs = _filtered_flux(doc, tmp_path, backend, _path_filter([3, 6], action="filter_out"))
+    assert any("lamp transmission mask=3" in line for line in runs[0].log_lines)
+    error = np.sqrt(whole_var + only_var + rest_var)
+    assert only > .1 * whole
+    assert abs(only + rest - whole) <= 5 * error + .005 * whole, (only, rest, whole, error)
+
+
 def _level_column(n):
     doc = _horizontal_plate(n)
     doc["crystal"][0]["axis"]["zenith"] = 90
@@ -567,4 +619,5 @@ def test_equatorial_column_residual(backend, tmp_path):
     doc["scene"]["scattering"][0]["entries"][0]["filter"] = 1
     mixed = _run(doc, tmp_path / "mixed.json", backend, 73531)
     assert mixed.emitted_energy == n
-    assert not any("lamp transmission mask=" in line for line in mixed.log_lines)
+    # 36, 316 and 326 are integrated. Longer paths stay with the traced roots.
+    assert any("lamp transmission mask=12292" in line for line in mixed.log_lines)

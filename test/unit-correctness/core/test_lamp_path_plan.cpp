@@ -65,9 +65,16 @@ TEST(LampTransmission, DirectedOwnershipUsesTheWholeFilter) {
   s.filter.symmetry_ = sym::kSymNone;
   EXPECT_EQ(TransmissionMask(s.crystal, s.Descriptor()), 4u);
   s.filter.action_ = FilterConfig::kFilterOut;
-  EXPECT_EQ(TransmissionMask(s.crystal, s.Descriptor()), 0u);
+  EXPECT_EQ(TransmissionMask(s.crystal, s.Descriptor()), 251u);
   s.filter.action_ = FilterConfig::kFilterIn;
   s.filter.param_ = SimpleFilterParam{ EntryExitFilterParam{ 3, 6, 2, 8 } };
+  EXPECT_EQ(TransmissionMask(s.crystal, s.Descriptor()), 4u);
+  s.filter.param_ = SimpleFilterParam{ EntryExitFilterParam{ 3, 6, 3, 8 } };
+  EXPECT_EQ(TransmissionMask(s.crystal, s.Descriptor()), 0u);
+  // The integral cannot apply a predicate on the direction or the crystal.
+  s.filter.param_ = SimpleFilterParam{ DirectionFilterParam{ 0, 0, 5 } };
+  EXPECT_EQ(TransmissionMask(s.crystal, s.Descriptor()), 0u);
+  s.filter.param_ = SimpleFilterParam{ CrystalFilterParam{ 1 } };
   EXPECT_EQ(TransmissionMask(s.crystal, s.Descriptor()), 0u);
   s.filter.param_ = SimpleFilterParam{ NoneFilterParam{} };
   const auto all = TransmissionMask(s.crystal, s.Descriptor());
@@ -82,6 +89,34 @@ TEST(LampTransmission, DirectedOwnershipUsesTheWholeFilter) {
   EXPECT_EQ(TransmissionMask(bases.crystal, bases.Descriptor()), 3u);
   EXPECT_TRUE(dv::OwnsTransmission(2, 2, 2, 1));
   EXPECT_FALSE(dv::OwnsTransmission(2, 2, 1, 2));
+}
+
+TEST(LampTransmission, CompoundOwnershipEvaluatesEveryClause) {
+  Scene s({ 3, 6 });
+  s.filter.symmetry_ = sym::kSymNone;
+  const std::pair<IdType, SimpleFilterParam> straight{ 1, RaypathFilterParam{ { 3, 6 } } };
+  const std::pair<IdType, SimpleFilterParam> bent{ 2, RaypathFilterParam{ { 3, 5 } } };
+  const std::pair<IdType, SimpleFilterParam> bases{ 3, RaypathFilterParam{ { 1, 2 } } };
+  const std::pair<IdType, SimpleFilterParam> ends{ 4, EntryExitFilterParam{ 3, 6, 2, 8 } };
+  const std::pair<IdType, SimpleFilterParam> heading{ 5, DirectionFilterParam{ 0, 0, 5 } };
+  const auto mask = [&](std::vector<std::vector<std::pair<IdType, SimpleFilterParam>>> clauses) {
+    const ComplexFilterParam compound{ std::move(clauses) };
+    s.filter.param_ = compound;
+    // The descriptor alone does not hold the clauses.
+    EXPECT_EQ(TransmissionMask(s.crystal, s.Descriptor()), 0u);
+    return TransmissionMask(s.crystal, s.Descriptor(), 255u, &compound);
+  };
+  EXPECT_EQ(mask({ { straight }, { bent } }), 4u);
+  EXPECT_EQ(mask({ { straight }, { bases } }), 5u);
+  EXPECT_EQ(mask({ { straight, ends } }), 4u);
+  EXPECT_EQ(mask({ { straight, bases } }), 0u);
+  EXPECT_EQ(mask({ { bent } }), 0u);
+  EXPECT_EQ(mask({ { straight }, { heading } }), 0u);
+  s.filter.action_ = FilterConfig::kFilterOut;
+  EXPECT_EQ(mask({ { straight }, { bent } }), 251u);
+  s.filter.action_ = FilterConfig::kFilterIn;
+  s.filter.symmetry_ = kPbd;
+  EXPECT_EQ(mask({ { straight }, { bent } }), 252u);
 }
 
 TEST(LampTransmission, EquatorialExitPartition) {
@@ -129,7 +164,7 @@ TEST(LampTransmission, EquatorialExitPartition) {
   EXPECT_EQ(dv::LampExitBit(4, 3, 1, 2), 0u);
   EXPECT_EQ(dv::LampExitBit(4, 3, 6, 3), 0u);
   s.filter.param_ = SimpleFilterParam{ EntryExitFilterParam{ 3, 6, 2, 4 } };
-  EXPECT_EQ(mask(), 0u);
+  EXPECT_EQ(mask(), dv::LampExitBit(2, 3, 6, 0) | dv::LampExitBit(3, 3, 1, 6) | dv::LampExitBit(3, 3, 2, 6));
   s.filter.param_ = SimpleFilterParam{ NoneFilterParam{} };
   EXPECT_EQ(mask(1), 0x300u);
   EXPECT_EQ(mask(2), 0x3ffu);

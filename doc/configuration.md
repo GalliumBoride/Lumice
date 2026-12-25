@@ -690,11 +690,14 @@ one view. Use an omnidirectional point or ball with radius at most 10%
 of the distance. The limit is inclusive. It compares the shortest decimal
 representations that round back to the stored single-precision values,
 so a radius of 0.33 at a distance of 3.3 qualifies.
-Leave the filter empty or include a complete two-face
-`raypath`. Symmetry selects distinct directed paths among 12, 21, 36,
-47, 58, 63, 74 and 85. The integral is independent of side-entry sampling
-and joins the image and exposure anchor once per batch. Other exits,
-including later internal reflections, keep their own contributions.
+Leave the filter empty or use any filter that judges a path by its
+faces: `raypath`, `entry_exit`, a compound filter made of those, or the
+exclusion of any of them. The integral covers the directed paths among 12,
+21, 36, 47, 58, 63, 74 and 85 that pass the whole filter, symmetry
+included. On Metal, compound filters keep the previous estimator. The
+integral is independent of side-entry sampling and joins the image and
+exposure anchor once per batch. Other exits, including later internal
+reflections, keep their own contributions.
 For columns taller than one circumdiameter, transmission between the
 bases samples the relative azimuth over the arc where the shifted bases
 can overlap. The integral includes the arc's share of the full turn and
@@ -707,9 +710,9 @@ precision across batches and GPU readbacks before writing the float
 planes. A batch still contributes to the image and exposure anchor
 when none of its roots generate a traced ray segment.
 
-Grouping, capture, analysis, exclusions, compound filters, `entry_exit`
-and other unsupported combinations retain the previous estimator, which
-can miss parallel transmission or produce large weights.
+Grouping, capture, analysis, any `direction` or `crystal` filter and other
+unsupported combinations retain the previous estimator, which can miss
+parallel transmission or produce large weights.
 
 **Level point lamps and horizontal columns.** These reflections apply at
 any finite, nonzero height that yields a regular prism with eight faces.
@@ -720,16 +723,16 @@ and radius to zero, zenith to exactly 90° with no spread, and both azimuth
 and roll to uniform full turns. The three backends integrate external
 basal reflections 1 and 2 from the first hit. With at least three hits,
 they also integrate 121, 212 and all twelve directed paths from a side
-via either base to the opposite side (e.g. 316). A complete positive
-`raypath` selects only the requested symmetry members. With no filter,
+via either base to the opposite side (e.g. 316). A filter on
+faces selects the members that pass it, as above. With no filter,
 these exits and eligible straight pairs contribute once alongside the
 remaining ordinary exits.
 
 These reflections preserve the world vertical component. Both legs
 must therefore be horizontal. Their full length determines extinction,
 and the eye leg determines range clipping. A positive lamp radius,
-nonzero altitude or tilt spread, fixed roll, or a mixed predicate such
-as `entry_exit` keeps the ordinary treatment of these reflections.
+nonzero altitude or tilt spread, or fixed roll keeps the ordinary
+treatment of these reflections.
 Higher orders such as 3126 and 3636 still use the original estimator
 and may be missing or noisy.
 
