@@ -689,10 +689,13 @@ reuse the tally. Changing entries or proportions starts a new tally.
 
 The entry must have a fixed crystal shape: a prism or a pyramid, regular or
 not, in any orientation. Use at least two hits and one view. Metal also needs
-at most eight hits. Use an omnidirectional point or ball with radius at most 10%
+at most eight hits. Use a point or ball with radius at most 10%
 of the distance. The limit is inclusive. It compares the shortest decimal
 representations that round back to the stored single-precision values,
 so a radius of 0.33 at a distance of 3.3 qualifies.
+A `beam` is allowed on the CPU and CUDA. This light is then present while the
+beam reaches the eye, and absent otherwise. With a beam, Metal keeps the
+previous estimator.
 Leave the filter empty or use any filter that judges a path by its
 faces: `raypath`, `entry_exit`, a compound filter made of those, or the
 exclusion of any of them. The integral covers the directed paths among 12,
@@ -761,10 +764,10 @@ than 0.1. At sixteen million, Parry columns were 0.15 darker and the rest less
 than 0.1. Absolute exposure does not change. Bright spikes near the lamp can still dominate total flux.
 
 On CUDA this applies to each unfiltered entry of a fixed crystal shape, prism
-or pyramid, in any orientation. It needs one renderer, at most eight hits and
-no beam. Metal further needs a prism that is the only entry, with free azimuth
-and roll and a nonzero `gauss` zenith spread narrow enough for the pose
-sampler. A nonzero `gauss_legacy` spread keeps all exits there. Other cases,
+or pyramid, in any orientation, with or without a beam. It needs one renderer
+and at most eight hits. Metal further needs a lamp without a beam and a prism
+that is the only entry, with free azimuth and roll and a nonzero `gauss` zenith
+spread narrow enough for the pose sampler. A nonzero `gauss_legacy` spread keeps all exits there. Other cases,
 including path filters, colour groups, capture and analysis, retain their
 previous sampling. Each positive exit left after any
 separate two-face integration competes with score `weight^(3/4)`. Each replacement

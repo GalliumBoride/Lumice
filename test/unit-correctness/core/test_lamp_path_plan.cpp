@@ -178,6 +178,54 @@ TEST(LampTransmission, WholeOrientationsAgreeWithTheFoldedPrism) {
   }
 }
 
+// Undeviated light is there exactly when the beam reaches the eye.
+TEST(LampTransmission, BeamLightsTheEyeOrNot) {
+  Scene s({ 3, 6 });
+  s.filter.param_ = SimpleFilterParam{ NoneFilterParam{} };
+  s.prism.h_ = { DistributionType::kNoRandom, 1, 0 };
+  SceneConfig scene{};
+  scene.max_hits_ = 8;
+  auto& lamp = scene.light_source_.lamp_.emplace();
+  lamp.distance_ = 20;
+  lamp.altitude_ = 12;
+  auto& setting = scene.ms_.emplace_back().setting_.emplace_back();
+  setting.crystal_proportion_ = 1;
+  setting.crystal_.axis_ = s.axis;
+  auto other = s.prism;
+  other.d_[0] = { DistributionType::kNoRandom, std::nextafter(1.f, 2.f), 0 };
+  const auto total = [&](std::optional<LampBeam> beam) {
+    lamp.beam_ = beam;
+    const auto plan = PlanTransmission(scene, s.crystal, s.Descriptor(), s.pool, size_t{ 1 } << 20, LampEntry{});
+    EXPECT_EQ(plan.mask, 255u);
+    EXPECT_EQ(static_cast<bool>(PlanTransmission(scene, s.crystal, s.Descriptor(), s.pool, 1)), !beam);
+    std::optional<RandomNumberGenerator> stream;
+    double sum = 0;
+    for (const auto& sample : SampleTransmission(scene, plan, s.pool, 42, stream)) {
+      sum += sample.weight;
+    }
+    return sum;
+  };
+  for (const auto* prism : { &s.prism, &other }) {
+    setting.crystal_.param_ = *prism;
+    lamp.radius_ = 0;
+    const double open = total({});
+    EXPECT_GT(open, 0);
+    // The eye is 12 degrees below the lamp, so 78 degrees from straight down. Azimuth 0 points at it.
+    EXPECT_EQ(total(LampBeam{ 79, 0, 0 }), open);
+    EXPECT_EQ(total(LampBeam{ 77, 0, 0 }), 0);
+    EXPECT_EQ(total(LampBeam{ 2, 77, 0 }), open);
+    EXPECT_EQ(total(LampBeam{ 2, 77, 180 }), 0);
+    EXPECT_EQ(total(LampBeam{ 101, 180, 0 }), 0);
+    EXPECT_EQ(total(LampBeam{ 103, 180, 0 }), open);
+    // The edge cuts a ball lamp in two.
+    lamp.radius_ = 1;
+    const double ball = total({});
+    const double lower = total(LampBeam{ 78, 0, 0 });
+    EXPECT_GT(lower, .3 * ball);
+    EXPECT_LT(lower, .7 * ball);
+  }
+}
+
 TEST(LampTransmission, EquatorialExitPartition) {
   Scene s({ 3, 1, 6 });
   s.prism.h_ = { DistributionType::kNoRandom, 1, 0 };

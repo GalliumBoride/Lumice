@@ -25,7 +25,6 @@ class DivergentEventSampler {
   // `guide_roll` picks each roll among eight. That pays off when a root has one
   // exit, and costs more than it saves when a root is shared by many.
   Samples Sample(divergent::Event event, RandomNumberGenerator& rng, bool guide_roll = false) const;
-  bool HasBeam() const { return beam_.enabled; }
   divergent::Sampler Kind() const { return kind_; }
 
  private:

@@ -673,7 +673,7 @@ TEST(DivergentSimulator, CpuSingleExitPositivelyIdentifiesHorizontalColumnDomain
     const auto params =
         lumice::MakeDeviceDivergentParams(*cfg.light_source_.lamp_, cfg.ms_[0].setting_[0].crystal_.axis_, {});
     return HasSingleLampEntry(cfg) &&
-           lumice::SupportsCpuSingleExit(cfg, 0, params.beam.enabled, dv::SelectSampler(params.lamp, params.support));
+           lumice::SupportsCpuSingleExit(cfg, 0, dv::SelectSampler(params.lamp, params.support));
   };
   EXPECT_TRUE(eligible(scene));
   crystal.axis_.latitude_dist.center = 90;
@@ -786,14 +786,14 @@ TEST(DivergentSimulator, PreparedPhysicalFactsMatchParentEligibility) {
     }
     const auto kind = dv::SelectSampler(params.lamp, params.support);
     EXPECT_EQ(SupportsSingleExit(scene, params.beam.enabled, kind), ParentSupportsSingleExit(scene, params));
-    EXPECT_EQ(HasSingleLampEntry(scene) && SupportsCpuSingleExit(scene, 0, params.beam.enabled, kind),
-              ParentSupportsCpuSingleExit(scene, params));
+    // The CPU takes a lamp with a beam as it takes one without.
+    auto open = params;
+    open.beam.enabled = 0;
+    EXPECT_EQ(HasSingleLampEntry(scene) && SupportsCpuSingleExit(scene, 0, kind),
+              ParentSupportsCpuSingleExit(scene, open));
     if (kind != dv::Sampler::kUnsupported) {
       const DivergentEventSampler sampler(lamp, axis);
       EXPECT_EQ(sampler.Kind(), kind);
-      EXPECT_EQ(sampler.HasBeam(), params.beam.enabled != 0);
-      EXPECT_EQ(HasSingleLampEntry(scene) && SupportsCpuSingleExit(scene, 0, sampler.HasBeam(), sampler.Kind()),
-                ParentSupportsCpuSingleExit(scene, params));
     } else {
       EXPECT_THROW((DivergentEventSampler{ lamp, axis }), std::invalid_argument);
     }

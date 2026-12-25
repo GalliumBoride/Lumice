@@ -1090,7 +1090,7 @@ void Simulator::SimulateOneWavelength(const SceneConfig& config, const RaypathCo
           const auto& planned = workspace.lamp_entries.at(ci);
           lamp_plan = planned.paths.get();
           single = split && illuminant_unit && !color_cfg.exclusive_ && color_gate_table.entries_.empty() &&
-                   SupportsCpuSingleExit(config, ci, divergent_sampler->HasBeam(), divergent_sampler->Kind());
+                   SupportsCpuSingleExit(config, ci, divergent_sampler->Kind());
           if (lamp_plan && !workspace.lamp_root) {
             // Draw once from the Run's worker RNG. Even workers initialized
             // on the same clock tick have distinct session seeds.

@@ -5035,8 +5035,8 @@ TransmissionPlan CudaTraceBackend::Impl::LaunchCrystalTrace(const LayerExecution
   const bool single_exit =
       layer.lamp && layer.first_ms && !crystal.directed && !capture_ray_mask_ && planes_.size() == 1 &&
       !color_params.has_color_groups && !color_params.color_class_count && !color_params.assignment.enabled &&
-      SupportsSingleExit(*scene_, crystal.ci, divergent_params.beam.enabled,
-                         divergent::SelectSampler(divergent_params.lamp, divergent_params.support));
+      SupportsEntrySingleExit(*scene_, crystal.ci,
+                              divergent::SelectSampler(divergent_params.lamp, divergent_params.support));
   if (single_exit) {
     Logger& log = logger != nullptr ? *logger : GetGlobalLogger();
     ILOG_VERBOSE(log, "CUDA lamp single exit");

@@ -14,10 +14,10 @@ namespace lumice {
 // One exit per root is noisier and an order of magnitude cheaper on a GPU, for
 // any fixed crystal and any orientation. The caller also excludes capture and
 // grouped outputs.
-inline bool SupportsSingleExit(const SceneConfig& scene, size_t entry, bool beam_enabled, divergent::Sampler sampler) {
+inline bool SupportsEntrySingleExit(const SceneConfig& scene, size_t entry, divergent::Sampler sampler) {
   const auto* spectrum = std::get_if<IlluminantType>(&scene.light_source_.spectrum_);
   if (!spectrum || *spectrum != IlluminantType::kD65 || !scene.light_source_.lamp_ || scene.max_hits_ > 8 ||
-      beam_enabled || sampler == divergent::Sampler::kUnsupported) {
+      sampler == divergent::Sampler::kUnsupported) {
     return false;
   }
   const auto& setting = scene.ms_.at(0).setting_.at(entry);
@@ -38,18 +38,18 @@ inline bool IsTurningPrism(const CrystalConfig& crystal, divergent::Sampler samp
          axis.latitude_dist.type == DistributionType::kGaussian && axis.latitude_dist.Std() > 0;
 }
 
-// For a backend that integrates the transmission of a sole regular prism only.
+// For a backend that integrates the transmission of a sole regular prism only,
+// lit by a lamp without a beam.
 inline bool SupportsSingleExit(const SceneConfig& scene, bool beam_enabled, divergent::Sampler sampler) {
-  return HasSingleLampEntry(scene) && IsTurningPrism(scene.ms_[0].setting_[0].crystal_, sampler) &&
-         SupportsSingleExit(scene, 0, beam_enabled, sampler);
+  return !beam_enabled && HasSingleLampEntry(scene) && IsTurningPrism(scene.ms_[0].setting_[0].crystal_, sampler) &&
+         SupportsEntrySingleExit(scene, 0, sampler);
 }
 
 // CPU placement is expensive enough to trade exit coverage for more roots per
 // second only for horizontal columns. Independent transmission additionally
 // validates the realized regular prism and medium before the caller enables it.
-inline bool SupportsCpuSingleExit(const SceneConfig& scene, size_t entry, bool beam_enabled,
-                                  divergent::Sampler sampler) {
-  if (!SupportsSingleExit(scene, entry, beam_enabled, sampler)) {
+inline bool SupportsCpuSingleExit(const SceneConfig& scene, size_t entry, divergent::Sampler sampler) {
+  if (!SupportsEntrySingleExit(scene, entry, sampler)) {
     return false;
   }
   const auto& crystal = scene.ms_.front().setting_[entry].crystal_;

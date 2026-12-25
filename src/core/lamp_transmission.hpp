@@ -63,8 +63,8 @@ struct TransmissionPlan {
 
 TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
                                   const std::vector<WlEntry>& pool, size_t roots, const LampEntry& entry);
-// The same for a scene with one entry, and nothing for any other scene, with
-// `extended` false.
+// The same for a scene with one entry and a lamp without a beam, and nothing
+// for any other scene, with `extended` false.
 TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
                                   const std::vector<WlEntry>& pool, size_t roots);
 

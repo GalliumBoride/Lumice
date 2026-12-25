@@ -237,7 +237,9 @@ TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& cryst
                                   const std::vector<WlEntry>& pool, size_t roots) {
   LampEntry entry;
   entry.extended = false;
-  return HasSingleLampEntry(scene) ? PlanTransmission(scene, crystal, filter, pool, roots, entry) : TransmissionPlan{};
+  return HasSingleLampEntry(scene) && !scene.light_source_.lamp_->beam_ ?
+             PlanTransmission(scene, crystal, filter, pool, roots, entry) :
+             TransmissionPlan{};
 }
 
 TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& crystal, const DeviceFilterDesc& filter,
@@ -247,7 +249,7 @@ TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& cryst
   const auto& light = *scene.light_source_.lamp_;
   const auto& cfg = scene.ms_.at(0).setting_.at(entry.index).crystal_;
   const auto& axis = cfg.axis_;
-  if (light.beam_ || !WithinTransmissionRadius(light)) {
+  if (!WithinTransmissionRadius(light)) {
     return {};
   }
   const bool straight_pairs = scene.max_hits_ >= 2 && (entry.extended || scene.max_hits_ <= 8);
@@ -263,7 +265,8 @@ TransmissionPlan PlanTransmission(const SceneConfig& scene, const Crystal& cryst
   const auto& tilt = axis.latitude_dist;
   // Folding equivalent faces requires exact full turns, even when the
   // rotational symmetry checks above tolerate a small range error.
-  if (light.radius_ == 0 && light.altitude_ == 0 && tilt.center == 0 &&
+  // These paths bend light, so a beam would have to be tested at each crystal.
+  if (!light.beam_ && light.radius_ == 0 && light.altitude_ == 0 && tilt.center == 0 &&
       (tilt.type == DistributionType::kNoRandom || tilt.spread == 0) && axis.azimuth_dist.spread == 360 &&
       axis.roll_dist.spread == 360) {
     eligible |= scene.max_hits_ >= 3 ? 0xffff00u : 0x300u;
@@ -300,6 +303,11 @@ std::vector<TransmissionSample> SampleTransmission(const SceneConfig& scene, con
   };
   const auto lamp = MakeDivergentLamp(light);
   const auto medium = MakeDivergentMedium(light);
+  // Undeviated light meets every crystal on its way from the direction in which it reaches the eye.
+  const auto beam = MakeDivergentBeam(light);
+  const auto beam_axis = dv::BeamAxis(lamp, beam);
+  const auto beam_edge = std::cos(beam.half_angle);
+  const auto lit = [&](const dv::Vec3& sky) { return !beam.enabled || -dv::Dot(sky, beam_axis) >= beam_edge; };
   samples.reserve(plan.TotalAttempts());
   // Count each submitted weight once, before any camera or anchor projection.
   // Only the partition counts roots. The tally leaves the correction out.
@@ -322,6 +330,9 @@ std::vector<TransmissionSample> SampleTransmission(const SceneConfig& scene, con
       const auto point = dv::SampleLamp(lamp, radius, polar, longitude);
       const double d = std::sqrt(double(point.x) * point.x + double(point.y) * point.y + double(point.z) * point.z);
       const auto sky = dv::Unit(point);
+      if (!lit(sky)) {
+        continue;
+      }
       float angles[3];
       RandomSampler::SampleSphericalPointsSph(axis, angles, 1, lut, nullptr, rng);
       const auto pose = BuildCrystalRotation(angles[0], angles[1], angles[2]);
@@ -336,9 +347,9 @@ std::vector<TransmissionSample> SampleTransmission(const SceneConfig& scene, con
         const auto& face = shape.faces[aperture::FirstPolygon(word)];
         const float cosine = -dv::Dot(through, face.normal);
         if (cosine > 0) {
-          const auto beam = aperture::Evaluate(shape.faces, word, pool[index].n_idx, dv::Dot(through, face.tangent),
-                                               dv::Dot(through, face.up));
-          area += double(beam.area) * cosine * beam.transmission;
+          const auto passed = aperture::Evaluate(shape.faces, word, pool[index].n_idx, dv::Dot(through, face.tangent),
+                                                 dv::Dot(through, face.up));
+          area += double(passed.area) * cosine * passed.transmission;
         }
       }
       const double weight = scale * pool[index].spd_weight * Segment(d, point.z / d, medium) * area;
@@ -434,7 +445,7 @@ std::vector<TransmissionSample> SampleTransmission(const SceneConfig& scene, con
     const double n = wl.n_idx;
     auto emit = [&](dv::Vec3 direction, double d_eye, double vertical, double area) {
       const double weight = scale * wl.spd_weight * Segment(d_eye, vertical, medium) * area;
-      if (weight > 0)
+      if (weight > 0 && lit(direction))
         submit({ -direction.x, -direction.y, -direction.z, weight, index });
     };
 
