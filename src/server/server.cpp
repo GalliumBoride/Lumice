@@ -412,7 +412,10 @@ class ServerImpl {
   std::vector<ConsumerPtrS> consumers_;
   mutable TicketMutex consumer_mutex_;  // FIFO lock: prevents Poller starvation on Windows
   bool snapshot_dirty_{ false };        // Set by ConsumeData, cleared by DoSnapshot
-  bool has_ever_consumed_{ false };     // True after first ConsumeData; reset on Stop (new consumers have no data)
+  // True after first ConsumeData; reset on Stop (new consumers have no data). Written under
+  // consumer_mutex_, read without it: a reader that only asks "is there data yet" must not wait
+  // for the fold of a whole plane to finish.
+  std::atomic<bool> has_ever_consumed_{ false };
   uint64_t snapshot_generation_{
     0
   };  // Increments on each PrepareSnapshot; NOT reset on Stop (poller resets its own tracker)
@@ -1705,6 +1708,7 @@ bool ServerImpl::DoSnapshot() {
   float snap_composite_background[3] = { 0.0f, 0.0f, 0.0f };
   uint64_t generation = 0;
   bool valid_data = false;
+  uint64_t content_epoch = 0;
   {
     std::lock_guard<TicketMutex> lock(consumer_mutex_);
     if (!snapshot_dirty_) {
@@ -1742,6 +1746,9 @@ bool ServerImpl::DoSnapshot() {
     std::copy(std::begin(composite_background_linear_), std::end(composite_background_linear_),
               std::begin(snap_composite_background));
     valid_data = has_ever_consumed_;
+    // Read here, beside the pixels being frozen, and not when the frame is assembled below: a commit
+    // can land in between, and the old scene's picture would then carry the new scene's epoch.
+    content_epoch = committed_epoch_.load(std::memory_order_acquire);
     snapshot_dirty_ = false;
     // Bumping the generation is the shared owner's responsibility (it once lived only
     // in the raw-xyz getter's Phase-1).
@@ -1768,7 +1775,7 @@ bool ServerImpl::DoSnapshot() {
   // overwrite (a std::move over cached_composite_results_) was the use-after-free.
   auto frame = std::make_shared<ResultFrame>();
   frame->snapshot_generation_ = generation;
-  frame->epoch_ = committed_epoch_.load(std::memory_order_acquire);
+  frame->epoch_ = content_epoch;
   frame->has_valid_data_ = valid_data;
   // The exposure anchor, read once per snapshot from the session's single AnchorConsumer.
   // PrepareSnapshot (Phase 1, under consumer_mutex_) already froze it, so this reads a
@@ -1909,17 +1916,18 @@ bool ServerImpl::DoSnapshot() {
 // has_ever_consumed_ and CommitConfig bumps committed_epoch_ WITHOUT producing a new
 // snapshot, and the old getters read both live on every call — the GUI poller's staleness
 // gates are built on exactly that. Re-stamping onto a shallow copy (cheap: every pixel
-// payload sits behind a shared_ptr) preserves it without making frames mutable.
+// payload sits behind a shared_ptr) preserves it without making frames mutable. What the
+// frame was built from still decides one thing: pixels frozen under an earlier epoch are
+// never valid data of the present one.
 std::shared_ptr<const ResultFrame> ServerImpl::AcquireResultFrame() {
   DoSnapshot();
   auto frame = LoadPublished();  // never null (see published_frame_)
 
-  bool valid_data = false;
-  {
-    std::lock_guard<TicketMutex> lock(consumer_mutex_);
-    valid_data = has_ever_consumed_;
-  }
+  const bool consumed = has_ever_consumed_.load(std::memory_order_acquire);
   const uint64_t epoch = committed_epoch_.load(std::memory_order_acquire);
+  // The published frame still carries the epoch its pixels were frozen under. Data that arrived for
+  // a newer epoch says nothing about those pixels, so they are only valid under their own.
+  const bool valid_data = consumed && frame->has_valid_data_ && frame->epoch_ == epoch;
   if (frame->has_valid_data_ == valid_data && frame->epoch_ == epoch) {
     return frame;
   }
@@ -2156,14 +2164,7 @@ SimLifecycle ServerImpl::GetSimLifecycle() const {
     return SimLifecycle::kRunning;
   }
   // kIdle or kError: distinguish "drained clean" from "never produced / reset".
-  // has_ever_consumed_ is read under consumer_mutex_ (same lock as its writes at
-  // ConsumeData 895/921 and its reset at Stop 691).
-  bool consumed = false;
-  {
-    std::lock_guard<TicketMutex> lock(consumer_mutex_);
-    consumed = has_ever_consumed_;
-  }
-  return consumed ? SimLifecycle::kCompleted : SimLifecycle::kIdle;
+  return has_ever_consumed_.load(std::memory_order_acquire) ? SimLifecycle::kCompleted : SimLifecycle::kIdle;
 }
 
 SessionKind ServerImpl::GetSessionKind() const {
