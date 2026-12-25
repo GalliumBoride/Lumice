@@ -217,8 +217,9 @@ discipline:
    interior samples.** `sim_ray_num` is published in whole drains of
    `kDefaultXyzDrainBatches * dispatch_size` rays — **2,097,152** with the Metal default
    dispatch of 32768 (`simulator.hpp` `kDefaultXyzDrainBatches` = 64). The first few drains of
-   a run are shorter: 1, 2, 4, … batches up to that cap (`core/xyz_drain_ramp.hpp`). The
-   measurements in this rule predate that ramp. A config whose entire
+   a run are shorter: the first one ends 25 ms after tracing began, and each later one is
+   twice the last, up to that cap (`core/xyz_drain_ramp.hpp`). The measurements in this rule
+   predate that ramp. A config whose entire
    `ray_num` is below that reads 0 at every poll and then publishes once, at the end: there
    is no window to measure, and which basis you get is decided by a race between that publish
    and the IDLE transition — same poll → `wall_fallback`, one poll apart → `active_short`.

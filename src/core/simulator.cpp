@@ -654,7 +654,7 @@ void Simulator::Run() {
         // and execute the current wavelength on the legacy CPU path here. Crystal
         // cache + workspace + ray_alloc_carry are in Run() scope, so the fallback
         // is a direct re-dispatch — no signature plumbing into the helper.
-        auto run_with_backend = [&](const WlParam& wl_param, float emitted_weight) {
+        auto run_with_backend = [&](const WlParam& wl_param, float emitted_weight, bool batch_done = true) {
           // Self-guard: every current call site gates on a non-null backend, but this
           // keeps the lambda safe if a future caller forgets — same effect as the
           // catch-block fallback (run the legacy CPU path, report "backend not used").
@@ -666,7 +666,7 @@ void Simulator::Run() {
           }
           try {
             SimulateOneWavelengthWithBackend(*backend, config, *batch.renders_, batch.raypath_color_, wl_param,
-                                             emitted_weight, sub_ray_num, generation, ray_alloc, tally_out);
+                                             emitted_weight, sub_ray_num, generation, batch_done, ray_alloc, tally_out);
             deliver_tally();
             return true;
           } catch (const BackendUnavailableError& e) {
@@ -750,7 +750,7 @@ void Simulator::Run() {
             // Discrete spectrum: the traced weight IS deterministic, so the
             // denominator is charged with it directly — no expectation needed.
             if (use_backend && backend) {
-              run_with_backend(wl_param, wl_param.weight_);
+              run_with_backend(wl_param, wl_param.weight_, &wl_param == &wl_params.back());
             } else {
               SimulateOneWavelength(config, batch.raypath_color_.get(), wl_param, wl_param.weight_, sub_ray_num,
                                     crystal_cache, workspace, generation, ray_alloc_carry, ray_alloc, tally_out,
@@ -1465,7 +1465,8 @@ void Simulator::SimulateOneWavelengthWithBackend(TraceBackend& backend, const Sc
                                                  const std::vector<RenderConfig>& renders,
                                                  std::shared_ptr<const RaypathColorConfig> raypath_color,
                                                  const WlParam& wl_param, float emitted_weight, size_t ray_num,
-                                                 uint64_t generation, const RayAllocationSnapshot* ray_alloc,
+                                                 uint64_t generation, bool batch_done,
+                                                 const RayAllocationSnapshot* ray_alloc,
                                                  RayAllocationTally* tally_out) {
   ILOG_TRACE(logger_, "Run(backend): ray({}), wl({:.1f},{:.2f})", ray_num, wl_param.wl_, wl_param.weight_);
 
@@ -1489,6 +1490,8 @@ void Simulator::SimulateOneWavelengthWithBackend(TraceBackend& backend, const Sc
     spec.renders.push_back(&r);
   }
   backend.BeginSession(spec);
+  // Behind the session, so that preparing a scene does not use up its first window.
+  xyz_ramp_.Begin(generation, XyzDrainRamp::Clock::now());
   // RAII guard: EndSession() is called on all exit paths, including exceptions
   // thrown by TraceLayer/Recombine (which would otherwise skip EndSession).
   struct EndOnExit {
@@ -1617,7 +1620,7 @@ void Simulator::SimulateOneWavelengthWithBackend(TraceBackend& backend, const Sc
       // residue (at most kXyzFoldEveryBatches batches) the fp32 plane holds, on
       // every drain site (this cap, and the display-cadence drains in Run()),
       // so the tail is never dropped and never folded twice.
-      if (xyz_ramp_.Full(generation, xyz_win_.calls, xyz_drain_batches_)) {
+      if (xyz_ramp_.Full(xyz_win_.calls, xyz_drain_batches_, batch_done, XyzDrainRamp::Clock::now())) {
         DrainDeviceXyz(&backend);
       } else if (xyz_win_.calls % kXyzFoldEveryBatches == 0) {
         backend.FoldDeviceXyzBatch();

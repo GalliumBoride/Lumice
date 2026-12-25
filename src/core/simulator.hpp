@@ -298,11 +298,12 @@ class Simulator {
   // `emitted_weight`: see SimulateOneWavelength above — same contract.
   // `renders`: every renderer of the batch (SimBatch::renders_) — the session serves all of
   // them at once; a device-fused backend accumulates one plane per element.
+  // `batch_done`: whether this is the last wavelength of the batch (see XyzDrainRamp::Full).
   void SimulateOneWavelengthWithBackend(TraceBackend& backend, const SceneConfig& scene,
                                         const std::vector<RenderConfig>& renders,
                                         std::shared_ptr<const RaypathColorConfig> raypath_color,
                                         const WlParam& wl_param, float emitted_weight, size_t ray_num,
-                                        uint64_t generation, const RayAllocationSnapshot* ray_alloc,
+                                        uint64_t generation, bool batch_done, const RayAllocationSnapshot* ray_alloc,
                                         RayAllocationTally* tally_out);
 
   // scrum-312 (third-clock drain): for SupportsThirdClockDrain() backends the

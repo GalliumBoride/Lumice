@@ -234,8 +234,8 @@ def test_cuda_energy_ledger_matches_legacy(config: str, seed: int):
 # Drain-window lengths for the invariance check: the shipped default (64,
 # Simulator::kDefaultXyzDrainBatches), a quarter of it, and the fold cadence
 # itself (8, Simulator::kXyzFoldEveryBatches). All three are multiples of the
-# cadence, so past the shorter first windows all three share (1, 2 and 4 batches,
-# XyzDrainRamp) every fp32 chain in every window is exactly 8 batches long and
+# cadence, so past the shorter first windows (XyzDrainRamp, whose lengths depend
+# on the clock) every fp32 chain in every window is exactly 8 batches long and
 # the three runs differ only in when the double total is copied out — a window
 # that is not a multiple would end on a shorter residue chain and legitimately
 # round differently (4 batches reads -0.039% on this scene against +0.045% at
