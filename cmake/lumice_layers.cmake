@@ -160,6 +160,8 @@ set(LUMICE_LAYER_analytic_FILES
   analytic/fiber_continuation.hpp
   analytic/jet.hpp
   analytic/jet2.hpp
+  analytic/lamp_outline.cpp
+  analytic/lamp_outline.hpp
   analytic/path_chain.hpp
   analytic/path_evaluation.cpp
   analytic/path_evaluation.hpp
